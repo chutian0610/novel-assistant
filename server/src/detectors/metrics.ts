@@ -101,7 +101,9 @@ export const DEFAULT_DETECTOR_CONFIG: DetectorConfig = {
   punctuationCVMax: 0.65,
   dialogueRatioMin: 0.05,
   dialogueRatioMax: 0.65,
-  emotionDensityMin: 0.003,
+  // 情绪密度下限 0.003 → 0.001（issue #54）：思考型云模型文风整体收敛，实测 0.0014（ch1）与
+  // 0.0（ch3）被旧下限误挂，抽看命中句情绪浓度并不低。0.001 容纳收敛文风，误报仍会在绝对零值时触发
+  emotionDensityMin: 0.001,
   emotionDensityMax: 0.06,
   semanticSmoothnessCVThreshold: 0.3,
 };

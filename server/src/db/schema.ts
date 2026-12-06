@@ -279,7 +279,7 @@ export const MIGRATIONS: readonly string[] = [
     ('punctuationCVMax', 0.65),
     ('dialogueRatioMin', 0.05),
     ('dialogueRatioMax', 0.65),
-    ('emotionDensityMin', 0.003),
+    ('emotionDensityMin', 0.001),
     ('emotionDensityMax', 0.06),
     ('semanticSmoothnessCVThreshold', 0.3);
   `,
