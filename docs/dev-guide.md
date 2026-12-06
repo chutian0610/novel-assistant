@@ -114,11 +114,15 @@ const llm = new FakeLLM({
 | `DB_PATH` | `data/novel-assistant.sqlite` | SQLite 库文件路径（相对路径以仓库根为工作目录） |
 | `WEB_DIST` | `web/dist` | 生产模式静态资源目录（存在 `index.html` 才托管） |
 | `BACKEND_ORIGIN`（vite） | `http://localhost:8788` | dev 代理 `/api` 与 `/health` 的目标 |
+| `LLM_TIMEOUT_MS` | `300000` | 单次 LLM 请求超时（毫秒）。思考型/本地模型生成长输出常超 30s，勿调回小值 |
+| `DRAFT_MAX_TOKENS` | `32768` | draft 正文生成的输出预算。**思考型模型（MiniMax M 系等）的思考段计入该预算且不可预测**（实测同一 prompt 思考 1.3k–13.7k tokens），预算紧了直接 502 空回复 |
+| `STRUCTURED_MAX_TOKENS` | `32768` | 结构化任务（outline/extract/verify/analyze/fix）的输出预算，同理需容纳思考段 |
 
 - 开发：`npm run dev`（后端 tsx watch :8788 + vite :5173，浏览器开 5173）。
 - 生产：`npm start`（构建 web + 单进程托管 :8788）。
 - 端口冲突：后端 `PORT=xxxx npm run dev`，同时给 vite 设 `BACKEND_ORIGIN=http://localhost:xxxx`。
 - LLM 配置不走环境变量：在设置页（`/api/settings/*`）配置供应商与任务路由，运行时切换即时生效。
+- 隔离实例（验收/试验用，不碰开发库）：`npm run dev:isolated`——后端 `:8801` + 独立库 `data/test-e2e.sqlite` + 前端 `:5175`。健康检查：`curl http://localhost:8801/health`。
 
 ## 工单与协作约定
 

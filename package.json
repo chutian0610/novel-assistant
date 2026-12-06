@@ -11,6 +11,7 @@
     "dev": "concurrently -n server,web -c blue,green \"npm:dev:server\" \"npm:dev:web\"",
     "dev:server": "tsx watch server/src/index.ts",
     "dev:web": "vite",
+    "dev:isolated": "concurrently -n server,web -c blue,green \"DB_PATH=data/test-e2e.sqlite PORT=8801 tsx watch server/src/index.ts\" \"BACKEND_ORIGIN=http://localhost:8801 vite --port 5175 --strictPort\"",
     "build": "vite build",
     "start": "npm run build && tsx server/src/index.ts",
     "test": "vitest run",

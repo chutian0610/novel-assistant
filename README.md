@@ -87,3 +87,6 @@ data/                # 运行时 SQLite 数据（gitignore，不入仓库）
 | `DB_PATH` | `data/novel-assistant.sqlite` | SQLite 库文件路径 |
 | `WEB_DIST` | `web/dist` | 生产模式静态资源目录 |
 | `BACKEND_ORIGIN`（vite） | `http://localhost:8788` | dev 代理的后端地址 |
+| `LLM_TIMEOUT_MS` | `300000` | 单次 LLM 请求超时（毫秒） |
+| `DRAFT_MAX_TOKENS` | `32768` | 正文生成输出预算（思考型模型的思考段计入，详见 [dev-guide](docs/dev-guide.md)） |
+| `STRUCTURED_MAX_TOKENS` | `32768` | 结构化任务输出预算（同上） |

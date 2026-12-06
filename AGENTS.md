@@ -13,3 +13,7 @@ Default five triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `re
 ### Domain docs
 
 Single-context: `CONTEXT.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### Checks
+
+`npm test`（vitest，~3s）+ `npm run typecheck`（tsc + vue-tsc）。改动后先跑这两条；CI（`.github/workflows/ci.yml`）对 PR 与 main 强制执行。dev 服务器环境变量与隔离实例见 `docs/dev-guide.md`「环境与启动」。
