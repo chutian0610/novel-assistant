@@ -30,7 +30,9 @@ import { STRUCTURED_MAX_TOKENS, type ChatMessage, type LLMProvider } from '../ll
  */
 
 /** 单次回灌各类条目上限（防 prompt 失控） */
-const LIMITS = { states: 30, relations: 30, timeline: 20, foreshadows: 10 } as const;
+// 单章回灌条数上限。foreshadows 收紧到 5（issue #55：过提取稀释账本信噪比——
+// 云模型实测单章 8 条，而章纲实际只埋 1-2 坑；prompt 同步收紧了判定标准）
+const LIMITS = { states: 30, relations: 30, timeline: 20, foreshadows: 5 } as const;
 
 /** 回灌上下文里各表最多带的现有条数 */
 const CONTEXT_LIMIT = 100;
@@ -56,6 +58,7 @@ const EXTRACT_SYSTEM_PROMPT = `你是小说事实管理员。对照给定的【�
 "foreshadows":[{"title":"伏笔名","content":"伏笔说明","targetChapter":预估回收章号,"evidence":"原文摘录"}]}
 要求：
 - 角色运行时只登记本章新增或发生变化的状态（对照此前事实库），此前已登记且未变化的不重复输出。
+- 伏笔只登记「真正的叙事悬念」：正文中明确埋下、暗示后续必须回收的未解之谜（异宝来历、神秘人物、未解事件、明确预告的危机）。普通情节推进、一次性冲突、已经解完的事件都不是伏笔；判定犹豫时宁缺勿滥，输出空数组。单章伏笔通常不超过 2-3 条，远超此量说明判定过宽。
 - 新埋的伏笔登记进 foreshadows；没有新伏笔输出空数组。
 - evidence 必须是正文中出现的原句或原句片段（系统会做原文子串校验，编造的证据会被丢弃）。
 - 某类没有条目就输出空数组。`;
