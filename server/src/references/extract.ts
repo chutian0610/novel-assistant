@@ -1,7 +1,7 @@
 import { parseLooseJson } from '../llm/parse';
 import { resolveRoute } from '../llm/resolver';
 import { RouteNotConfiguredError } from '../llm/routed';
-import { LLMError, type ChatRequest, type LLMProvider } from '../llm/types';
+import { LLMError, STRUCTURED_MAX_TOKENS, type ChatRequest, type LLMProvider } from '../llm/types';
 import { MATERIAL_TYPES, PAYLOAD_FIELDS, type MaterialPayload, type MaterialType } from '../materials/store';
 import type { DB } from '../db/open';
 import { insertExtractionItems, markChapterDone, pendingChapters, remainingChapterCount, type ChapterRecord } from './store';
@@ -99,7 +99,7 @@ export async function extractBookSkeleton(llm: LLMProvider, chapters: ChapterRec
       { role: 'user', content: `【章节一览（${scope}）】\n${digest}` },
     ],
     temperature: 0.2,
-    maxTokens: 4096,
+    maxTokens: STRUCTURED_MAX_TOKENS,
   };
   const result = await llm.complete('extract', request);
   const items = parseExtraction(result.content);
@@ -128,7 +128,7 @@ export async function adaptBookSkeleton(llm: LLMProvider, skeleton: BookSkeleton
       },
     ],
     temperature: 0.8,
-    maxTokens: 4096,
+    maxTokens: STRUCTURED_MAX_TOKENS,
   };
   const result = await llm.complete('outline', request);
   const items = parseExtraction(result.content)
@@ -145,7 +145,7 @@ async function extractChapter(llm: LLMProvider, chapterTitle: string, content: s
       { role: 'user', content: `【章节标题】${chapterTitle}\n【章节正文】\n${content}` },
     ],
     temperature: 0.2,
-    maxTokens: 4096,
+    maxTokens: STRUCTURED_MAX_TOKENS,
   };
   const result = await llm.complete('extract', request);
   return parseExtraction(result.content);

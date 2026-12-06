@@ -2,7 +2,7 @@ import type { DB } from '../db/open';
 import { parseLooseJson } from '../llm/parse';
 import { RouteNotConfiguredError } from '../llm/routed';
 import { resolveRoute } from '../llm/resolver';
-import type { ChatMessage, LLMProvider } from '../llm/types';
+import { STRUCTURED_MAX_TOKENS, type ChatMessage, type LLMProvider } from '../llm/types';
 import { getChapter } from '../pipeline/store';
 import { replaceRadarMarks, THRILL_TYPES, HOOK_RATINGS, type AnalyzedRadar, type AnalyzedThrill, type HookRating, type ThrillType } from './store';
 
@@ -46,7 +46,7 @@ export async function analyzeChapter(db: DB, llm: LLMProvider, bookId: number, i
   const result = await llm.complete('analyze', {
     messages: buildAnalyzeMessages(idx, chapter.title, chapter.content),
     temperature: 0.2,
-    maxTokens: 2048,
+    maxTokens: STRUCTURED_MAX_TOKENS,
   });
   const analyzed = locateSpans(filterByQuote(parseRadar(result.content), chapter.content), chapter.content);
   replaceRadarMarks(db, bookId, idx, analyzed);

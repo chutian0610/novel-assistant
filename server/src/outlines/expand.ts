@@ -1,5 +1,5 @@
 import { parseLooseJson } from '../llm/parse';
-import type { LLMProvider } from '../llm/types';
+import { STRUCTURED_MAX_TOKENS, type LLMProvider } from '../llm/types';
 import type { BookRecord } from '../books/store';
 import { OUTLINE_STATUS_LABELS, type ChapterOutlineRecord, type VolumeRecord } from './store';
 
@@ -61,7 +61,7 @@ export async function expandChapterOutline(llm: LLMProvider, ctx: ExpandContext)
       { role: 'user', content: lines.join('\n') },
     ],
     temperature: 0.8,
-    maxTokens: 4096,
+    maxTokens: STRUCTURED_MAX_TOKENS,
   });
   return { options: parseOptions(result.content), model: result.model };
 }

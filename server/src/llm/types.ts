@@ -52,11 +52,17 @@ export interface LLMProvider {
   embed(req: EmbedRequest): Promise<EmbedResult>;
 }
 
-/** 连通性测试用的最小请求，控制探测成本 */
+/** 连通性测试用的最小请求，控制探测成本。maxTokens 给足余量：思考型模型（如 MiniMax M 系列）
+ * 的思考段计入输出预算，预算过小会 content=null 导致探针误报（真实验收踩坑，见 e2e 报告 #9） */
 export const PROBE_REQUEST: ChatRequest = {
   messages: [{ role: 'user', content: 'ping' }],
-  maxTokens: 8,
+  maxTokens: 512,
 };
+
+/** 结构化短输出任务（extract/verify/analyze/outline/fix）的输出预算上限。
+ * 思考型模型的思考段计入该预算且消耗不可预测（云上实测波动 1.3k~13.7k+，验收发现 #10），
+ * 硬编码小预算会稳定产出空响应/截断 JSON，故集中可配 */
+export const STRUCTURED_MAX_TOKENS = Number(process.env.STRUCTURED_MAX_TOKENS) || 32768;
 
 /** embed 路由的连通性探测文本（单条短文本，控制探测成本） */
 export const EMBED_PROBE_TEXT = 'ping';

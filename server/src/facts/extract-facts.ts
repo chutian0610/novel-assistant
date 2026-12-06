@@ -14,7 +14,7 @@ import { getChapter } from '../pipeline/store';
 import { RouteNotConfiguredError } from '../llm/routed';
 import { parseLooseJson } from '../llm/parse';
 import { resolveRoute } from '../llm/resolver';
-import type { ChatMessage, LLMProvider } from '../llm/types';
+import { STRUCTURED_MAX_TOKENS, type ChatMessage, type LLMProvider } from '../llm/types';
 
 /**
  * 落稿事实回灌（T12，ADR-0002 / spec 用户故事 31）：commit 后用 extract 任务路由从终稿提取
@@ -69,7 +69,7 @@ export async function extractFacts(db: DB, llm: LLMProvider, bookId: number, idx
   const result = await llm.complete('extract', {
     messages: buildExtractMessages(db, bookId, idx, chapter.content),
     temperature: 0.2,
-    maxTokens: 4096,
+    maxTokens: STRUCTURED_MAX_TOKENS,
   });
   const extracted = filterByEvidence(parseExtracted(result.content, idx), chapter.content);
   return replaceAutoFacts(db, bookId, idx, extracted);

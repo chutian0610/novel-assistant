@@ -1,6 +1,7 @@
 import { LLMError, type ChatRequest, type ChatResult, type EmbedRequest, type EmbedResult, type ResolvedRoute } from './types';
 
-const REQUEST_TIMEOUT_MS = 30_000;
+// 本地模型（ollama CPU/低档 GPU）生成长输出常超 30s，超时须可配；默认 300s 兜底
+const REQUEST_TIMEOUT_MS = Number(process.env.LLM_TIMEOUT_MS) || 300_000;
 const ERROR_BODY_LIMIT = 300;
 
 /**
@@ -39,20 +40,17 @@ export async function chatCompletion(route: ResolvedRoute, req: ChatRequest): Pr
   const payload: unknown = await res.json().catch(() => {
     throw new LLMError('LLM 服务返回了无法解析的 JSON 响应');
   });
-  const content = pickContent(payload);
-  if (content === null) {
-    throw new LLMError('LLM 响应缺少 choices[0].message.content');
-  }
-  return { content, model: pickModel(payload) ?? route.model };
-}
-
-function pickContent(payload: unknown): string | null {
   const choices = (payload as { choices?: unknown } | null)?.choices;
-  if (!Array.isArray(choices)) return null;
-  const first: unknown = choices[0];
-  const message = (first as { message?: unknown } | null)?.message;
-  const content = (message as { content?: unknown } | null)?.content;
-  return typeof content === 'string' ? content : null;
+  if (!Array.isArray(choices) || !(choices[0] as object | undefined)) {
+    throw new LLMError('LLM 响应缺少 choices[0]');
+  }
+  const message = (choices[0] as { message?: unknown } | null)?.message;
+  if (!message || typeof message !== 'object') {
+    throw new LLMError('LLM 响应缺少 choices[0].message');
+  }
+  // content 为 null（如思考型模型预算耗尽在思考段）视同空响应，交给下游解析器按空内容报错
+  const content = (message as { content?: unknown }).content;
+  return { content: typeof content === 'string' ? content : '', model: pickModel(payload) ?? route.model };
 }
 
 /**

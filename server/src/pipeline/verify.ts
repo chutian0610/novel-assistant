@@ -15,7 +15,7 @@ import { listCharacterRelations, listCharacterStates, listForeshadows, listTimel
 import { RouteNotConfiguredError } from '../llm/routed';
 import { resolveRoute } from '../llm/resolver';
 import { parseLooseJson } from '../llm/parse';
-import type { ChatMessage, LLMProvider } from '../llm/types';
+import { STRUCTURED_MAX_TOKENS, type ChatMessage, type LLMProvider } from '../llm/types';
 import { PackingRangeError } from '../packing/pack';
 import {
   advanceRun,
@@ -122,7 +122,7 @@ async function executeVerify(db: DB, llm: LLMProvider, bookId: number, idx: numb
     const result = await llm.complete('verify', {
       messages: buildSemanticMessages(db, bookId, draft),
       temperature: 0.2,
-      maxTokens: 4096,
+      maxTokens: STRUCTURED_MAX_TOKENS,
     });
     semantic = { conflicts: parseConflicts(result.content) };
   } catch (cause) {
@@ -208,7 +208,7 @@ function buildSemanticMessages(db: DB, bookId: number, draft: string): ChatMessa
 
 /** fix system prompt：只重写问题段落，保留前后文风格 */
 const FIX_SYSTEM_PROMPT = `你是网文修订者。只重写给定的【待重写段落】，修复【需修复的问题】中指出的统计缺陷。
-保持前后文的语气、人称与情节连续；不要新增解释、前后缀或任何多余文字；输出重写后的段落文本本身。`;
+保持前后文的语气、人称与情节连续；不要新增解释、前后缀或任何多余文字；直接输出重写后的段落文本本身，不要输出任何思考过程。`;
 
 async function executeFixRound(
   db: DB,
@@ -263,21 +263,24 @@ async function rewriteSegment(
   llm: LLMProvider,
   input: { segmentText: string; before: string; after: string; problemText: string }
 ): Promise<string> {
-  const lines = [];
+  const lines: string[] = [];
   if (input.before !== '') lines.push(`【上下文前文】${input.before}`);
   if (input.after !== '') lines.push(`【上下文后文】${input.after}`);
   lines.push(`【待重写段落】${input.segmentText}`);
   lines.push(`【需修复的问题】${input.problemText}`);
-  const result = await llm.complete('draft', {
-    messages: [
-      { role: 'system', content: FIX_SYSTEM_PROMPT },
-      { role: 'user', content: lines.join('\n') },
-    ],
-    temperature: 0.8,
-    maxTokens: 4096,
-  });
-  const rewritten = result.content.trim();
-  if (rewritten === '') throw new Error('LLM 返回的重写段落为空');
+  const call = () =>
+    llm.complete('draft', {
+      messages: [
+        { role: 'system', content: FIX_SYSTEM_PROMPT },
+        { role: 'user', content: lines.join('\n') },
+      ],
+      temperature: 0.8,
+      maxTokens: STRUCTURED_MAX_TOKENS,
+    });
+  // 空响应重试一次：思考型模型可能把预算耗在思考段（本地验收实测），瞬时失败不应直接判死管线
+  let rewritten = (await call()).content.trim();
+  if (rewritten === '') rewritten = (await call()).content.trim();
+  if (rewritten === '') throw new Error('LLM 返回的重写段落为空（含一次重试）');
   return rewritten;
 }
 

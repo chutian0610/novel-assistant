@@ -45,8 +45,10 @@ export class PipelinePreconditionError extends Error {
   }
 }
 
-/** 单章字数规格（CONTEXT.md「书」：2000-4000 字）对应的上限 */
-const DRAFT_MAX_TOKENS = 8192;
+/** 单章字数规格（CONTEXT.md「书」：2000-4000 字）对应的上限。
+ * 思考型模型（MiniMax M 系等）的思考段计入输出预算且消耗不可预测——云上实测同一 prompt
+ * 思考段可在 1.3k~13.7k+ tokens 间波动，预算紧了直接 502 空回复（验收发现 #10），故可配且默认给足 */
+const DRAFT_MAX_TOKENS = Number(process.env.DRAFT_MAX_TOKENS) || 32768;
 
 const DRAFT_SYSTEM_PROMPT = `你是网文作者。根据给定的书契约、本章大纲、出场角色运行时与相关素材，写出本章正文。要求：
 - 只输出正文本身：不要输出章节标题、序号、小标题、说明或任何额外文字。
