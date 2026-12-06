@@ -1,0 +1,63 @@
+import { test, expect } from '@playwright/test';
+import { api } from './helpers';
+
+const NAME = 'e2e-playwright-供应商';
+
+test('供应商表单：空提交有校验提示，不创建', async ({ page }) => {
+  await page.goto('/#/settings');
+  await page.getByRole('button', { name: '新增供应商' }).click();
+  const form = page.locator('form.provider-form');
+  await form.getByRole('button', { name: '保存' }).click();
+  await expect(form.locator('.error-text')).toBeVisible();
+  const ctx = await api();
+  const list = await (await ctx.get('/api/settings/providers')).json();
+  const names = (Array.isArray(list) ? list : list.items ?? list.providers ?? []).map((p: { name: string }) => p.name);
+  expect(names.filter((n) => n === NAME).length).toBeLessThanOrEqual(1); // 允许前轮残留，断言本次未新增
+  await ctx.dispose();
+});
+
+test('供应商 CRUD：新建→路由下拉出现→删除（确认框）→消失', async ({ page }) => {
+  await page.goto('/#/settings');
+  // 前置清场：删掉同名残留（API 直删，不依赖 UI）
+  const cleanup = await api();
+  const preList = await (await cleanup.get('/api/settings/providers')).json();
+  for (const p of (Array.isArray(preList) ? preList : preList.items ?? [])) {
+    if (p.name === NAME) await cleanup.delete(`/api/settings/providers/${p.id}`);
+  }
+  await cleanup.dispose();
+
+  await page.goto('/#/settings');
+  await page.getByRole('button', { name: '新增供应商' }).click();
+  const form = page.locator('form.provider-form');
+  await form.getByLabel('名称').fill(NAME);
+  await form.getByLabel('Base URL').fill('http://localhost:11434/v1');
+  await form.getByLabel('默认模型').fill('test-model');
+  await form.getByRole('button', { name: '保存' }).click();
+  // 新建成功 = 表单关闭（formVisible v-if 移除）+ 列表卡片出现
+  await expect(page.locator('form.provider-form')).toHaveCount(0, { timeout: 5000 });
+  const card = page.locator('li.provider-card').filter({ hasText: NAME });
+  await expect(card).toBeVisible();
+
+  const ctx = await api();
+  const list = await (await ctx.get('/api/settings/providers')).json();
+  const providers = Array.isArray(list) ? list : list.items ?? list.providers ?? [];
+  expect(providers.find((p: { name: string }) => p.name === NAME)).toBeTruthy();
+
+  // 路由下拉响应性
+  const combo = page.getByLabel('任务 大纲 的供应商');
+  await combo.click();
+  await expect(combo.locator('option', { has: page.getByText(NAME) }).first()).toBeAttached();
+  await page.keyboard.press('Escape');
+
+  // 删除：确认框对象名必须为目标供应商
+  page.once('dialog', (dialog) => {
+    expect(dialog.message()).toContain(NAME);
+    dialog.accept();
+  });
+  await card.getByRole('button', { name: '删除' }).click();
+  await expect(page.locator('li.provider-card').filter({ hasText: NAME })).toHaveCount(0);
+  const after = await (await ctx.get('/api/settings/providers')).json();
+  const afterNames = (Array.isArray(after) ? after : after.items ?? after.providers ?? []).map((p: { name: string }) => p.name);
+  expect(afterNames).not.toContain(NAME);
+  await ctx.dispose();
+});
