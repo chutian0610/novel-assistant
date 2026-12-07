@@ -78,25 +78,48 @@ export async function runExtraction(
 const SKELETON_MAX_CHAPTERS = 60;
 const SKELETON_CHAPTER_PREVIEW = 400;
 
+/** 骨骼 prompt 的字符预算（issue #52）：约 2 字符/token 的中文粗估，按输出预算的一半留输入，
+ * 防止小 ctx 模型（ollama 默认 4k/16k）输入截断后模型跟丢任务复读原文。超限按比例缩减每章预览字数。 */
+const SKELETON_PROMPT_CHAR_BUDGET = Number(process.env.SKELETON_PROMPT_CHAR_BUDGET) || 24_000;
+
 const SKELETON_PROMPT = `你是网文结构分析师。根据参考书的章节标题与开头片段，提炼整本书的书骨骼：节奏曲线（pacingCurve）、卷纲结构（volumeStructure）、人物原型（archetypes），三个字段都不得为空。
 只输出 JSON，不要输出任何其他文字。格式：
 {"materials":[{"type":"skeleton","title":"一句话概括该书结构","content":"结构方法论描述","payload":{"pacingCurve":"...","volumeStructure":"...","archetypes":"..."}}]}`;
 
 export type BookSkeletonDraft = ExtractedMaterial & { type: 'skeleton' };
 
+/** 按字符预算计算每章预览字数：预算内按 SKELETON_CHAPTER_PREVIEW 足额给；超限按比例缩减（下限 120 字符，
+ * 缩到下限仍超则减少章数）。返回实际采用的预览字数（章节条数不变——保住全书结构视野优先）。 */
+export function resolvePreviewChars(chapterCount: number): number {
+  const titleAllowance = chapterCount * 20; // 每章标题行【】+分隔的粗估
+  const budget = SKELETON_PROMPT_CHAR_BUDGET - titleAllowance;
+  const proportional = Math.floor(budget / chapterCount);
+  return Math.max(120, Math.min(SKELETON_CHAPTER_PREVIEW, proportional));
+}
+
 /** 从全书章节（标题 + 开头片段）提取结构完整的书骨骼；产出缺任一必备键视为失败。
- * 超长书只注入前 N 章，prompt 中如实标注注入范围，避免上下文与「全书」表述不符。 */
+ * 超长书只注入前 N 章，prompt 中如实标注注入范围与预览缩减情况，避免上下文与「全书」表述不符。 */
 export async function extractBookSkeleton(llm: LLMProvider, chapters: ChapterRecord[]): Promise<BookSkeletonDraft> {
   const digestChapters = chapters.slice(0, SKELETON_MAX_CHAPTERS);
+  const previewChars = resolvePreviewChars(digestChapters.length);
+  const previewTruncated = previewChars < SKELETON_CHAPTER_PREVIEW;
   const digest = digestChapters
-    .map((chapter) => `【${chapter.title}】\n${chapter.content.slice(0, SKELETON_CHAPTER_PREVIEW)}`)
+    .map((chapter) => `【${chapter.title}】\n${chapter.content.slice(0, previewChars)}`)
     .join('\n\n');
   const scope =
     digestChapters.length === chapters.length ? `全书 ${chapters.length} 章` : `前 ${digestChapters.length} / 共 ${chapters.length} 章`;
+  if (previewTruncated) {
+    console.warn(
+      `[skeleton] 输入超字符预算，每章预览缩减至 ${previewChars} 字符（原 ${SKELETON_CHAPTER_PREVIEW}）——当前模型上下文可能不足，产出质量可能下降`
+    );
+  }
   const request: ChatRequest = {
     messages: [
       { role: 'system', content: SKELETON_PROMPT },
-      { role: 'user', content: `【章节一览（${scope}）】\n${digest}` },
+      {
+        role: 'user',
+        content: `【章节一览（${scope}${previewTruncated ? `，每章预览已缩减至 ${previewChars} 字` : ''}）】\n${digest}`,
+      },
     ],
     temperature: 0.2,
     maxTokens: STRUCTURED_MAX_TOKENS,
