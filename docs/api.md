@@ -15,7 +15,7 @@
 | 400 | 参数错误 | zod 校验失败（消息格式 `参数 字段:消息`）、非法 JSON、参数越界 |
 | 404 | 资源不存在 | 书/素材/章/条目 id 不存在 |
 | 409 | 业务冲突 | 重名、章纲已锁定、LLM 任务路由未配置、协作模式下连跑、管线运行未结束、重复引用 |
-| 413 | 上传超限 | 参考书 txt > 5MB / epub > 50MB |
+| 413 | 上传超限 | 参考书 txt > 20MB / epub > 50MB |
 | 502 | 上游失败 | LLM 产出无法解析为预期结构 |
 
 - **旁路语义**：「失败不阻塞」的端点（事实回灌重灌、爽点雷达重灌）即使上游 LLM 失败也返回 200，失败信息落在运行记录或响应体内。
@@ -187,7 +187,7 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/api/references` | 上传参考书（query：`format=txt\|epub`，txt 必须带 `title`；**请求体为原始文件字节**：txt ≤ 5MB / epub ≤ 50MB）（201） |
+| POST | `/api/references` | 上传参考书（query：`format=txt\|epub`，txt 必须带 `title`；**请求体为原始文件字节**：txt ≤ 20MB / epub ≤ 50MB）（201） |
 | GET | `/api/references` | 参考书列表 |
 | GET | `/api/references/:id` | 参考书详情（含分章结果） |
 | DELETE | `/api/references/:id` | 删除参考书（204） |

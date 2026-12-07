@@ -27,8 +27,11 @@ import { HttpError } from './errors';
 import { parseMaterialFieldPatch } from './material-patch';
 import { parseBody, parseId, readJson } from './validate';
 
-const MAX_TXT_BYTES = 5 * 1024 * 1024;
+// 20MB（issue #50）：真实网文单卷普遍 5–15MB（342 万字 ≈ 10.5MB），5MB 上限让拆书主流程第一步就卡住
+const MAX_TXT_BYTES = 20 * 1024 * 1024;
 const MAX_EPUB_BYTES = 50 * 1024 * 1024;
+/** 上限的 MB 数：413 文案与前端提示共用同一口径，避免两处漂移 */
+const MAX_TXT_MB = MAX_TXT_BYTES / (1024 * 1024);
 const EXTRACTION_STATUSES = ['pending', 'accepted', 'rejected'] as const;
 
 /** 抽取/仿写服务错误 → HTTP 的统一映射：路由未配置 → 409，LLM 产出解析失败 → 502 */
@@ -51,7 +54,9 @@ export function referencesRoutes(deps: { db: DB; llm: LLMProvider }) {
     const bytes = Buffer.from(await c.req.arrayBuffer());
     if (bytes.length === 0) throw new HttpError(400, '上传内容为空');
     const maxBytes = format === 'txt' ? MAX_TXT_BYTES : MAX_EPUB_BYTES;
-    if (bytes.length > maxBytes) throw new HttpError(413, `文件超过大小上限（${format === 'txt' ? '5MB' : '50MB'}）`);
+    if (bytes.length > maxBytes) {
+      throw new HttpError(413, `文件超过大小上限（${format === 'txt' ? `${MAX_TXT_MB}MB` : '50MB'}）`);
+    }
 
     let title = (c.req.query('title') ?? '').trim();
     let text: string;

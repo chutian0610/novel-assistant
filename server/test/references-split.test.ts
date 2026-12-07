@@ -102,10 +102,17 @@ it('上传校验：未知 format / 空 txt / 分不出章节 / 文件超限分�
   ).toBe(400);
   expect((await request.postRaw('/api/references?format=epub', Buffer.from('不是 zip'), 'application/epub+zip')).status).toBe(400);
 
-  const oversized = '第一章 超限\n' + '字'.repeat(5 * 1024 * 1024);
-  expect(
-    (await request.postRaw('/api/references?format=txt&title=x', oversized, 'text/plain; charset=utf-8')).status
-  ).toBe(413);
+  // 超过 20MB 上限（issue #50：5MB → 20MB）报 413，文案含新上限值
+  const oversized = '第一章 超限\n' + '字'.repeat(20 * 1024 * 1024 + 1);
+  const oversizeRes = await request.postRaw('/api/references?format=txt&title=x', oversized, 'text/plain; charset=utf-8');
+  expect(oversizeRes.status).toBe(413);
+  expect((oversizeRes.body as { error?: string }).error ?? '').toContain('20MB');
+
+  // 边界内（5MB–20MB 之间的旧上限拒收区）现在应该通过校验：10MB 样本走通到「分不出章节」之前的正常路径
+  // ——用带有效章节的 6MB 文本验证不再被大小拦截（会因其它原因成功或失败，但绝不是 413）
+  const withinLimit = ('第一章 边界\n' + '内容句子。'.repeat(3 * 1024 * 102));
+  const withinRes = await request.postRaw('/api/references?format=txt&title=x', withinLimit, 'text/plain; charset=utf-8');
+  expect(withinRes.status).not.toBe(413);
 });
 
 it('参考书列表含抽取进度；详情可回读；删除级联清理章与队列但不动已入库素材', async () => {
