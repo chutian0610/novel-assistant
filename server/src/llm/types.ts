@@ -15,6 +15,9 @@ export interface ChatRequest {
   messages: ChatMessage[];
   temperature?: number;
   maxTokens?: number;
+  /** 思考力度（OpenAI reasoning_effort 风格）：思考型模型的思考段计入输出预算且耗时随其线性膨胀
+   * （V4 实验实测：low 档思考 -97%、耗时 -66%）。省略 = 网关默认。仅对支持的网关生效，其余忽略。 */
+  reasoningEffort?: 'low' | 'medium' | 'high';
 }
 
 export interface ChatResult {

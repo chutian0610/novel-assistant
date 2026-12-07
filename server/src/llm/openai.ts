@@ -25,6 +25,9 @@ export async function chatCompletion(route: ResolvedRoute, req: ChatRequest): Pr
         messages: req.messages,
         ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
         ...(req.maxTokens !== undefined ? { max_tokens: req.maxTokens } : {}),
+        // 思考力度透传：支持的网关（如 MiniMax M 系）用它压制思考段；不支持的会忽略或报参数错——
+        // 由调用方按任务决定是否携带（结构化任务 low / 创意任务省略）
+        ...(req.reasoningEffort !== undefined ? { reasoning_effort: req.reasoningEffort } : {}),
       }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
