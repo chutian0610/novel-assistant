@@ -64,6 +64,10 @@ export const PROBE_REQUEST: ChatRequest = {
  * 硬编码小预算会稳定产出空响应/截断 JSON，故集中可配 */
 export const STRUCTURED_MAX_TOKENS = Number(process.env.STRUCTURED_MAX_TOKENS) || 32768;
 
+/** verify（语义核查）的独立预算：输入含全文+事实库+检测报告，是思考量最失控的任务
+ * （issue #64：V4 实验实测 32768 仍被纯思考耗尽三次）。默认给到 65536，可环境变量覆盖 */
+export const VERIFY_MAX_TOKENS = Number(process.env.VERIFY_MAX_TOKENS) || 65536;
+
 /** embed 路由的连通性探测文本（单条短文本，控制探测成本） */
 export const EMBED_PROBE_TEXT = 'ping';
 

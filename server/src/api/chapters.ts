@@ -143,10 +143,21 @@ export function chaptersRoutes(deps: { db: DB; llm: LLMProvider }) {
 
   // ---------- 全自动连跑与批量队列视图（T13，ADR-0001 全自动预设） ----------
 
-  // 连跑：协作预设拒绝（逐章审阅语义）；从第一个未完成章连续生成至上限后暂停待审
+  // 连跑：协作预设拒绝（逐章审阅语义）；从第一个未完成章连续生成至上限后暂停待审。
+  // 同书互斥（issue #63）：存在 running/suspended 运行记录时拒绝新 batch——防止并发连跑
+  // 对同一本书交叉写入（V4 实验实录：断点续跑误判旧批已结束，双 batch 并发踩踏）
   app.post('/books/:id/chapters/batch-generate', async (c) => {
     const bookId = parseId(c.req.param('id'));
     requireBook(db, bookId, c.req.param('id'));
+    const active = db
+      .prepare("SELECT idx, stage, status FROM pipeline_runs WHERE book_id = ? AND status IN ('running', 'suspended') ORDER BY idx LIMIT 1")
+      .get(bookId) as { idx: number; stage: string; status: string } | undefined;
+    if (active) {
+      throw new HttpError(
+        409,
+        `第 ${active.idx} 章存在未完结的运行（${active.stage}/${active.status}）：请先处理该章的挂起或失败断点，再发起连跑`
+      );
+    }
     const config = getPipelineConfig(db);
     if (config.mode !== 'auto') {
       throw new HttpError(

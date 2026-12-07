@@ -187,6 +187,29 @@ it('挂起章节阻塞后续，处理后再次连跑可恢复', async () => {
   expect(second.body.stopped).toMatchObject({ reason: 'precondition', idx: 4 });
 });
 
+it('同书互斥：存在 running/suspended 运行记录时 batch 拒绝 409（issue #63）', async () => {
+  const llm = new FakeLLM({
+    respond: { draft: draftResult(PASS_TEXT), extract: extractResult(EXTRACT_PAYLOAD), verify: semanticResult([]) },
+  });
+  const { env, bookId } = await seedBatchBook(llm, 3);
+  await setConfig(env.request, { mode: 'auto', autoRunLimit: 5 });
+
+  // 手工置一条 suspended 运行记录（模拟一个还在挂起等裁决的批）
+  env.db
+    .prepare("INSERT INTO pipeline_runs (book_id, idx, stage, status, created_at, updated_at) VALUES (?, 2, 'fix', 'suspended', '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z')")
+    .run(bookId);
+
+  const res = await batch(env, bookId);
+  expect(res.status).toBe(409);
+  expect(JSON.stringify(res.body)).toContain('未完结的运行');
+  expect(JSON.stringify(res.body)).toContain('suspended');
+
+  // done/failed 断点不阻塞：改成 failed 后 batch 正常放行
+  env.db.prepare("UPDATE pipeline_runs SET status = 'failed' WHERE book_id = ? AND idx = 2").run(bookId);
+  const second = await batch(env, bookId);
+  expect(second.status).toBe(200);
+});
+
 it('阶段失败停止连跑并暴露错误', async () => {
   const llm = new FakeLLM({
     respond: { verify: semanticResult([]), extract: extractResult(EXTRACT_PAYLOAD) },

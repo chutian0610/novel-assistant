@@ -13,7 +13,7 @@ import {
   PIPELINE_STATUS_LABELS,
   type SuspensionRecord,
 } from '../pipeline/store';
-import { resolveFromSuspension, rewriteFromSuspension, PipelineStageError } from '../pipeline/verify';
+import { resolveFromSuspension, rewriteFromSuspension, PipelineStageError, QuoteStaleError } from '../pipeline/verify';
 import { HttpError } from './errors';
 import { parseBody, parseId, readJson } from './validate';
 
@@ -24,6 +24,9 @@ const resolveSchema = z
 /** 挂起队列动作错误 → HTTP 的统一映射：路由未配置 409，阶段失败 502，未知错误交全局中间件 */
 function mapSuspensionError(cause: unknown): unknown {
   if (cause instanceof RouteNotConfiguredError) return new HttpError(409, cause.message);
+  if (cause instanceof QuoteStaleError) {
+    return new HttpError(409, `${cause.message}（挂起的引文已随正文修改失效，重新评估会产生新的挂起项）`);
+  }
   if (cause instanceof PipelineStageError) return new HttpError(502, cause.message);
   return cause;
 }

@@ -15,7 +15,7 @@ import { listCharacterRelations, listCharacterStates, listForeshadows, listTimel
 import { RouteNotConfiguredError } from '../llm/routed';
 import { resolveRoute } from '../llm/resolver';
 import { parseLooseJson } from '../llm/parse';
-import { STRUCTURED_MAX_TOKENS, type ChatMessage, type LLMProvider } from '../llm/types';
+import { STRUCTURED_MAX_TOKENS, VERIFY_MAX_TOKENS, type ChatMessage, type LLMProvider } from '../llm/types';
 import { PackingRangeError } from '../packing/pack';
 import {
   advanceRun,
@@ -60,6 +60,10 @@ const MAX_CONFLICTS = 20;
 const FACT_CONTEXT_LIMIT = 100;
 
 /** 阶段执行失败（产物已落盘、run 已记 failed），API 层映射 502 */
+/** semantic 挂起的 quote 在正文变更后失效（issue #62）：rewrite 无法定位段落，
+ * API 层映射为 409，客户端据此改走 resolve-ignore（闸门会用当前正文重新评估） */
+export class QuoteStaleError extends Error {}
+
 export class PipelineStageError extends Error {
   constructor(
     public readonly stage: PipelineStage,
@@ -122,7 +126,8 @@ async function executeVerify(db: DB, llm: LLMProvider, bookId: number, idx: numb
     const result = await llm.complete('verify', {
       messages: buildSemanticMessages(db, bookId, draft),
       temperature: 0.2,
-      maxTokens: STRUCTURED_MAX_TOKENS,
+      // 语义核查是思考量最失控的任务（全文+事实库多约束），独立预算给到 64k（issue #64）
+      maxTokens: VERIFY_MAX_TOKENS,
     });
     semantic = { conflicts: parseConflicts(result.content) };
   } catch (cause) {
@@ -513,7 +518,7 @@ export async function rewriteFromSuspension(
   if (item.source === 'semantic') {
     const quote = item.detail.quote ?? '';
     start = draft.indexOf(quote);
-    if (quote === '' || start === -1) throw new Error('引文已不在当前正文中，请改为忽略或手工编辑正文');
+    if (quote === '' || start === -1) throw new QuoteStaleError('引文已不在当前正文中：正文在挂起后被修改过，请改用「忽略」放行（闸门会用当前正文重新评估），或手工编辑正文后重试');
     end = start + quote.length;
   } else {
     const sentences = splitSentences(draft);

@@ -242,6 +242,30 @@ it('语义冲突一键重写：改写冲突句后复检通过并自动提交', a
   expect(llm.calls.filter((call) => call.task === 'verify')).toHaveLength(2);
 });
 
+it('quote 失效：正文挂起后被修改，rewrite 返回 409 可读提示而非 500（issue #62）', async () => {
+  const llm = new FakeLLM({
+    respond: {
+      draft: draftResult(PASS_TEXT),
+      verify: semanticResult([{ quote: SEM_QUOTE_OLD, explanation: '与事实库矛盾', factHint: '' }]),
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+  await generate(env, bookId);
+  const [item] = await pendingSuspensions(env, bookId);
+
+  // 模拟正文在挂起后被修改：直接改断点里的 draft_content（quote 句被移除）。
+  // （编辑正文 API 要求 run 未 done 且章节已落稿——挂起态两者都不满足，故走 DB。）
+  env.db
+    .prepare('UPDATE pipeline_runs SET draft_content = ? WHERE book_id = ? AND idx = 1')
+    .run(PASS_TEXT.replace(SEM_QUOTE_OLD, '完全不同的一段新内容。'), bookId);
+
+  const res = await env.request.post(`/api/books/${bookId}/chapters/1/suspensions/${item.id}/rewrite`, {});
+  expect(res.status).toBe(409); // QuoteStaleError 映射：不再是 500
+  expect(JSON.stringify(res.body)).toContain('引文已不在当前正文中');
+  expect(JSON.stringify(res.body)).toContain('忽略'); // 文案指引改走 ignore
+});
+
+
 // ---------- 断点续跑与失败处理 ----------
 
 it('verify 双报告落盘后中断：重启直接进闸门，verify 不重跑', async () => {
