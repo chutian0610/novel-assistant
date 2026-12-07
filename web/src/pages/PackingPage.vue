@@ -119,7 +119,7 @@ onMounted(load);
       </p>
     </header>
 
-    <div v-if="loading" class="panel muted">加载中……</div>
+    <div v-if="loading" class="panel muted">正在向量检索与装填计算……首次打开或输入变更后约需 10–60 秒（本地 embedding 排队时更久）；同一章重复查看会命中缓存秒回。</div>
     <div v-else-if="loadError" class="panel error-text">{{ loadError }}</div>
     <template v-else>
       <!-- 装填控制：章节 + 预算，改动即时重装 -->

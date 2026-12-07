@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { requireBook } from './books';
 import type { DB } from '../db/open';
 import { DEFAULT_BUDGET_TOKENS, PackingRangeError, buildInjectionView } from '../packing/pack';
+import { cachedInjectionView } from '../packing/view-cache';
 import type { LLMProvider } from '../llm/types';
 import { HttpError } from './errors';
 import { parseId, parseQueryInt } from './validate';
@@ -27,7 +28,10 @@ export function packingRoutes(deps: { db: DB; llm: LLMProvider }) {
     const budget = parseQueryInt(c.req.query('budget'), 'budget', 1, 1_000_000, DEFAULT_BUDGET_TOKENS);
 
     try {
-      return c.json(await buildInjectionView(db, llm, bookId, chapter, budget));
+      const { view, cached } = await cachedInjectionView(db, llm, bookId, chapter, budget, (b, ch, bud) =>
+        buildInjectionView(db, llm, b, ch, bud)
+      );
+      return c.json({ ...view, cached });
     } catch (cause) {
       if (cause instanceof PackingRangeError) throw new HttpError(400, cause.message);
       throw cause;
