@@ -201,10 +201,16 @@ it('同书互斥：存在 running/suspended 运行记录时 batch 拒绝 409（i
 
   const res = await batch(env, bookId);
   expect(res.status).toBe(409);
-  expect(JSON.stringify(res.body)).toContain('未完结的运行');
-  expect(JSON.stringify(res.body)).toContain('suspended');
+  expect(JSON.stringify(res.body)).toContain('挂起待裁决');
 
-  // done/failed 断点不阻塞：改成 failed 后 batch 正常放行
+  // 陈旧 running（updated_at 超过 10 分钟）是进程中断断点，放行续跑而非拒绝
+  env.db
+    .prepare("UPDATE pipeline_runs SET status = 'running', updated_at = datetime('now', '-30 minutes') WHERE book_id = ? AND idx = 2")
+    .run(bookId);
+  const resumed = await batch(env, bookId);
+  expect(resumed.status).toBe(200);
+
+  // done/failed 断点同样不阻塞
   env.db.prepare("UPDATE pipeline_runs SET status = 'failed' WHERE book_id = ? AND idx = 2").run(bookId);
   const second = await batch(env, bookId);
   expect(second.status).toBe(200);

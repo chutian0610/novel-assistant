@@ -149,13 +149,29 @@ export function chaptersRoutes(deps: { db: DB; llm: LLMProvider }) {
   app.post('/books/:id/chapters/batch-generate', async (c) => {
     const bookId = parseId(c.req.param('id'));
     requireBook(db, bookId, c.req.param('id'));
-    const active = db
-      .prepare("SELECT idx, stage, status FROM pipeline_runs WHERE book_id = ? AND status IN ('running', 'suspended') ORDER BY idx LIMIT 1")
-      .get(bookId) as { idx: number; stage: string; status: string } | undefined;
-    if (active) {
+    // 互斥判定：suspended 一律阻塞（等作者裁决）；running 仅当 updated_at 距今 <10 分钟视为
+    // 「另一个 batch 正在写」——超过 10 分钟的 running 是进程中断留下的陈旧断点，放行续跑
+    // （issue #63 的锁不能误伤断点续跑：V4 实验实录，会话中断后 draft/running 断点被锁挡死）
+    const activeSuspended = db
+      .prepare("SELECT idx, stage FROM pipeline_runs WHERE book_id = ? AND status = 'suspended' ORDER BY idx LIMIT 1")
+      .get(bookId) as { idx: number; stage: string } | undefined;
+    if (activeSuspended) {
       throw new HttpError(
         409,
-        `第 ${active.idx} 章存在未完结的运行（${active.stage}/${active.status}）：请先处理该章的挂起或失败断点，再发起连跑`
+        `第 ${activeSuspended.idx} 章挂起待裁决（${activeSuspended.stage}）：请先处理挂起队列，再发起连跑`
+      );
+    }
+    const staleRunning = db
+      .prepare(
+        `SELECT idx, stage FROM pipeline_runs
+         WHERE book_id = ? AND status = 'running'
+           AND updated_at >= datetime('now', '-10 minutes') ORDER BY idx LIMIT 1`
+      )
+      .get(bookId) as { idx: number; stage: string } | undefined;
+    if (staleRunning) {
+      throw new HttpError(
+        409,
+        `第 ${staleRunning.idx} 章正在生成中（${staleRunning.stage}，10 分钟内有活动）：并发连跑已拒绝；若确认无 batch 在跑，请等几分钟让活跃判定过期后重试`
       );
     }
     const config = getPipelineConfig(db);
