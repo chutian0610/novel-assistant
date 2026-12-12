@@ -123,6 +123,17 @@ const llm = new FakeLLM({
 - 端口冲突：后端 `PORT=xxxx npm run dev`，同时给 vite 设 `BACKEND_ORIGIN=http://localhost:xxxx`。
 - LLM 配置不走环境变量：在设置页（`/api/settings/*`）配置供应商与任务路由，运行时切换即时生效。
 - 隔离实例（验收/试验用，不碰开发库）：`npm run dev:isolated`——后端 `:8801` + 独立库 `data/test-e2e.sqlite` + 前端 `:5175`。健康检查：`curl http://localhost:8801/health`。
+- e2e 冒烟：`npm run test:e2e`（Playwright）自带第三套环境——后端 `:8811` + 前端 `:5176` + 库 `data/e2e-playwright.sqlite`。库数据累积复用（spec 以 `e2e` 前缀命名互不干扰），无全局清库逻辑。
+
+三套环境端口互不重叠（dev 8788/5173、隔离 8801/5175、e2e 8811/5176），可并存。`data/` 库文件归属与重置：
+
+| 文件 | 归属 | 重置 |
+| --- | --- | --- |
+| `data/novel-assistant.sqlite` | 开发/生产默认库 | 停进程后删文件，下次启动自动重建（迁移自动跑） |
+| `data/test-e2e.sqlite` | 隔离实例手动验收库 | 同上；长跑实验收尾清数据即删此文件 |
+| `data/e2e-playwright.sqlite` | Playwright e2e 库 | 平时无需管；彻底重置同样删文件 |
+
+`-wal`/`-shm` 是 SQLite 预写日志伴生文件，删库时一并删；`data/` 下还可能留有长跑实验日志（`*-server.log` 等），可随手清理。
 
 ### 长跑实验纪律（batch 连跑/数小时任务）
 
