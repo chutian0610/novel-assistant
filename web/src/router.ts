@@ -2,6 +2,7 @@ import { createRouter, createWebHashHistory } from 'vue-router';
 import ShelfPage from './pages/ShelfPage.vue';
 import BookDetailPage from './pages/BookDetailPage.vue';
 import WritingPage from './pages/WritingPage.vue';
+import BatchPage from './pages/BatchPage.vue';
 import SuspensionsPage from './pages/SuspensionsPage.vue';
 import MetricsPage from './pages/MetricsPage.vue';
 import FactsPage from './pages/FactsPage.vue';
@@ -21,6 +22,7 @@ export const router = createRouter({
     { path: '/books', component: ShelfPage },
     { path: '/books/:id', component: BookDetailPage },
     { path: '/books/:id/writing', component: WritingPage },
+    { path: '/books/:id/batch', component: BatchPage },
     { path: '/books/:id/suspensions', component: SuspensionsPage },
     { path: '/books/:id/metrics', component: MetricsPage },
     { path: '/books/:id/outline', component: OutlinePage },
