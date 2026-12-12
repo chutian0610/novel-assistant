@@ -17,7 +17,7 @@ interface Column {
   name: string;
   type: string;
   notnull: number;
-  dflt: string | null;
+  dflt_value: string | null;
   pk: number;
 }
 
