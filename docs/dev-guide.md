@@ -118,14 +118,14 @@ const llm = new FakeLLM({
 | `DRAFT_MAX_TOKENS` | `32768` | draft 正文生成的输出预算。**思考型模型（MiniMax M 系等）的思考段计入该预算且不可预测**（实测同一 prompt 思考 1.3k–13.7k tokens），预算紧了直接 502 空回复 |
 | `STRUCTURED_MAX_TOKENS` | `32768` | 结构化任务（outline/extract/verify/analyze/fix）的输出预算，同理需容纳思考段 |
 
-- 开发：`npm run dev`（后端 tsx watch :8788 + vite :5173，浏览器开 5173）。
+- 开发：`npm run dev`（后端 tsx watch :8788 + vite :5173，浏览器开 5173）——干净起点（演示/截图/排障基准）；日常开发与实验走隔离实例（见下），默认开发库平时不落真实数据。
 - 生产：`npm start`（构建 web + 单进程托管 :8788）。
 - 端口冲突：后端 `PORT=xxxx npm run dev`，同时给 vite 设 `BACKEND_ORIGIN=http://localhost:xxxx`。
 - LLM 配置不走环境变量：在设置页（`/api/settings/*`）配置供应商与任务路由，运行时切换即时生效。
-- 隔离实例（验收/试验用，不碰开发库）：`npm run dev:isolated`——后端 `:8801` + 独立库 `data/test-e2e.sqlite` + 前端 `:5175`。健康检查：`curl http://localhost:8801/health`。
-- e2e 冒烟：`npm run test:e2e`（Playwright）自带第三套环境——后端 `:8811` + 前端 `:5176` + 库 `data/e2e-playwright.sqlite`。库数据累积复用（spec 以 `e2e` 前缀命名互不干扰），无全局清库逻辑。
+- 隔离实例（事实上的主力开发环境：验收/试验/长跑实验，不碰开发库）：`npm run dev:isolated`——后端 `:8801` + 独立库 `data/test-e2e.sqlite` + 前端 `:5175`。健康检查：`curl http://localhost:8801/health`。
+- e2e 冒烟：`npm run test:e2e`（Playwright）自带第三套环境——后端 `:8811` + 前端 `:5176` + 库 `data/e2e-playwright.sqlite`。每轮由 globalSetup 清空重建，用例经 API 自建数据、互不依赖库的既往状态。
 
-三套环境端口互不重叠（dev 8788/5173、隔离 8801/5175、e2e 8811/5176），可并存。`data/` 库文件归属与重置：
+三套环境端口互不重叠（dev 8788/5173、隔离 8801/5175、e2e 8811/5176），可并存。术语（开发库/隔离库/临时库/e2e 库）以根目录 [GLOSSARY.md](../GLOSSARY.md) 为准。`data/` 库文件归属与重置：
 
 | 文件 | 归属 | 重置 |
 | --- | --- | --- |
