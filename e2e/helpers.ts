@@ -1,5 +1,8 @@
 import { request } from '@playwright/test';
 
+/** 隔离后端的库文件路径（与 playwright.config.ts webServer env 一致，直插夹具用） */
+export const E2E_DB_PATH = 'data/e2e.sqlite';
+
 /** 隔离后端（playwright.config 的 webServer 起）的 API 客户端 */
 export async function api() {
   return await request.newContext({ baseURL: 'http://localhost:8811' });

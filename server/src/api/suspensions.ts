@@ -103,7 +103,11 @@ export function suspensionsRoutes(deps: { db: DB; llm: LLMProvider }) {
 
     const errors: Array<{ idx: number; sid: number; error: string }> = [];
     const byChapter = new Map<number, SuspensionRecord[]>();
+    const seen = new Set<string>();
     for (const { idx, sid } of items) {
+      const key = `${idx}@${sid}`;
+      if (seen.has(key)) continue; // 重复勾选去重，避免 resolved 双计
+      seen.add(key);
       try {
         const item = requirePendingItem(db, bookId, idx, sid);
         const list = byChapter.get(idx) ?? [];

@@ -18,7 +18,7 @@ import { parseLooseJson } from '../llm/parse';
 import { STRUCTURED_MAX_TOKENS, VERIFY_MAX_TOKENS, type ChatMessage, type LLMProvider } from '../llm/types';
 import { PackingRangeError } from '../packing/pack';
 import { getPipelineConfig } from './config';
-import { autoResolveDetectionItem } from './verdict-log';
+import { appendVerdictLog } from './verdict-log';
 import {
   advanceRun,
   commitChapterRun,
@@ -364,7 +364,16 @@ async function runGate(
         const created = listSuspensions(db, bookId, { idx }).filter(
           (item) => item.source === 'detection' && item.round === run.fixRounds && item.status === 'pending'
         );
-        for (const item of created) autoResolveDetectionItem(db, bookId, idx, item);
+        for (const item of created) {
+          resolveSuspension(db, bookId, idx, item.id, 'ignore');
+          appendVerdictLog(bookId, {
+            idx,
+            suspensionId: item.id,
+            rule: 'detection-auto-ignore',
+            reason: item.reason,
+            at: new Date().toISOString(),
+          });
+        }
       } else {
         advanceRun(db, bookId, idx, { stage: 'fix', status: 'suspended', attempts: run.attempts, error: null });
         return 'suspended';

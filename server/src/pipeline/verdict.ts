@@ -2,9 +2,7 @@ import type { DB } from '../db/open';
 import type { LLMProvider } from '../llm/types';
 import { listSuspensions, type SuspensionRecord, type SuspensionSource } from './store';
 import { resolveFromSuspension } from './verify';
-import { appendVerdictLog, verdictLogPath, type VerdictLogEntry } from './verdict-log';
-
-export { appendVerdictLog, verdictLogPath, type VerdictLogEntry };
+import { appendVerdictLog } from './verdict-log';
 
 /**
  * 批量实验的预授权裁决引擎（V4 spec，issue #58）：

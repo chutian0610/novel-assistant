@@ -135,3 +135,39 @@ it('连跑挂起后批量裁决 → 手动继续连跑恢复（#70 /batch 继续
   const resumed = await batchAndWait(env, book.id);
   expect(resumed.body.completedIdx).toEqual([3]); // 继续连跑从第 3 章
 });
+
+it('auto 预设：检测自动放行后语义挂起仍停人，批量裁决后续跑放行（防死锁路径）', async () => {
+  const conflicts = [{ quote: '皇帝在金銮殿上抚掌大笑，当场赐下蟒袍玉带。', explanation: '皇帝已被软禁', factHint: '' }];
+  const extractPayload = { content: '{"characterStates":[],"relations":[],"timeline":[],"foreshadows":[]}', model: 'fake-extract' };
+  const llm = new FakeLLM({
+    respond: { extract: extractPayload },
+    respondSequence: {
+      draft: [draftResult(FAIL_TEXT), draftResult(STILL_BAD_REWRITE), draftResult(STILL_BAD_REWRITE)],
+      verify: [semanticResult([]), semanticResult([]), semanticResult(conflicts)],
+    },
+  });
+  const env = createTestApp(llm);
+  const { request } = env;
+  const book = await seedBook(request);
+  const volume = await seedVolume(request, book.id);
+  const outline = await seedChapterOutline(request, book.id, volume.id, { title: '第一章 测试' });
+  await request.post(`/api/books/${book.id}/outlines/chapters/${outline.id}/status`, { status: 'approved' });
+  for (const task of ['draft', 'verify', 'extract'] as const) await configureRoute(request, task);
+  await request.put('/api/settings/pipeline', { mode: 'auto', autoRunLimit: 5 });
+
+  const stopped = await batchAndWait(env, book.id);
+  // 检测类被闸门自动放行（不计入 stopped），semantic 冲突挂起停人
+  expect(stopped.body.stopped).toMatchObject({ reason: 'suspended', idx: 1 });
+  const pending = (await request.get(`/api/books/${book.id}/suspensions?status=pending`)).body.items as Array<{ id: number; idx: number; source: string }>;
+  expect(pending).toHaveLength(1);
+  expect(pending[0]!.source).toBe('semantic');
+
+  // 批量放行 semantic → 续跑：检测闸门走「当前轮已全部裁决」放行路径，语义矛盾已消除 → commit
+  const resolve = await request.post(`/api/books/${book.id}/suspensions/resolve-batch`, {
+    items: pending.map((item) => ({ idx: item.idx, sid: item.id })),
+    resolution: 'ignore',
+  });
+  expect(resolve.body.chapters[0].run).toMatchObject({ status: 'done' });
+  const chapters = env.db.prepare('SELECT COUNT(*) AS count FROM chapters').get() as { count: number };
+  expect(chapters.count).toBe(1);
+});

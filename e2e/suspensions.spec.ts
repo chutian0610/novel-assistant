@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { openDatabase } from '../server/src/db/open';
-import { api, createBook, deleteBook } from './helpers';
+import { api, createBook, deleteBook, E2E_DB_PATH } from './helpers';
 
 /**
  * 审批收件箱（D4 #70）：分组渲染 + 批量裁决。
@@ -8,7 +8,7 @@ import { api, createBook, deleteBook } from './helpers';
  * LLM 多轮不达标，错误路径的 e2e 到不了闸门。
  */
 
-const DB_PATH = 'data/e2e.sqlite';
+const DB_PATH = E2E_DB_PATH;
 
 /** 直插一章的挂起状态：suspended run（带双报告，放行后续跑可 commit）+ N 条 pending 检测项 */
 function seedSuspension(bookId: number, idx: number, count: number): void {

@@ -34,21 +34,26 @@ const pendingGroups = computed(() => {
     .map(([idx, groupItems]) => ({ idx, items: groupItems }));
 });
 
-/** 已处理按章归并折叠（只折叠不删数据）；组内最近处理时间 */
+/** 已处理按章+日期归并折叠（只折叠不删数据）；组按处理日期倒序 */
 const resolvedGroups = computed(() => {
-  const map = new Map<number, Suspension[]>();
+  const map = new Map<string, Suspension[]>();
   for (const item of resolved.value) {
-    const list = map.get(item.idx) ?? [];
+    const key = `${item.idx}@${item.updatedAt.slice(0, 10)}`;
+    const list = map.get(key) ?? [];
     list.push(item);
-    map.set(item.idx, list);
+    map.set(key, list);
   }
   return [...map.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .map(([idx, groupItems]) => ({
-      idx,
-      items: groupItems,
-      latest: groupItems.map((item) => item.updatedAt).sort().at(-1) ?? '',
-    }));
+    .map(([key, groupItems]) => {
+      const [idx, date] = key.split('@');
+      return {
+        idx: Number(idx),
+        date,
+        items: groupItems,
+        latest: groupItems.map((item) => item.updatedAt).sort().at(-1) ?? '',
+      };
+    })
+    .sort((a, b) => (a.latest < b.latest ? 1 : -1));
 });
 
 const checked = ref<Set<number>>(new Set());
@@ -204,10 +209,11 @@ onMounted(load);
         <div v-else class="suspension-groups">
           <details v-for="group in pendingGroups" :key="group.idx" class="suspension-group" open>
             <summary class="suspension-group-head">
-              <label class="suspension-group-check" @click.stop>
+              <label @click.stop>
                 <input
                   type="checkbox"
                   :checked="groupCheckedCount(group.items) === group.items.length"
+                  :indeterminate="groupCheckedCount(group.items) > 0 && groupCheckedCount(group.items) < group.items.length"
                   @change="toggleGroup(group.items)"
                 />
               </label>
@@ -236,7 +242,10 @@ onMounted(load);
                   </ul>
                 </template>
                 <p v-if="item.detail.quote" class="suspension-evidence">
-                  「{{ item.detail.quote }}」<span class="muted small">（{{ item.detail.explanation }}{{ item.detail.factHint ? ` · 相关事实：${item.detail.factHint}` : '' }}）</span>
+                  「{{ item.detail.quote }}」<span class="muted small">（{{ item.detail.explanation }}）</span>
+                </p>
+                <p v-if="item.detail.factHint" class="suspension-facthint">
+                  相关事实：{{ item.detail.factHint }}
                 </p>
                 <div class="suspension-actions">
                   <button class="btn btn-primary" type="button" :disabled="actingId !== null" @click="act(item, 'rewrite')">
@@ -256,10 +265,10 @@ onMounted(load);
           <h2>已处理（{{ resolved.length }}）</h2>
         </div>
         <div class="suspension-groups">
-          <details v-for="group in resolvedGroups" :key="group.idx" class="suspension-group">
+          <details v-for="group in resolvedGroups" :key="`${group.idx}@${group.date}`" class="suspension-group">
             <summary class="suspension-group-head muted">
               <strong>第{{ group.idx }}章 · {{ group.items.length }} 条已处理</strong>
-              <span class="muted small">最近 {{ formatTime(group.latest) }}</span>
+              <span class="muted small">{{ group.date }} · 最近 {{ formatTime(group.latest) }}</span>
             </summary>
             <div class="suspension-group-body">
               <div v-for="item in group.items" :key="item.id" class="writing-row writing-row-static">
@@ -293,7 +302,8 @@ onMounted(load);
           </p>
           <ul class="suspension-evidence">
             <li v-for="item in checkedItems" :key="item.id">
-              第{{ item.idx }}章 · {{ item.title }}（{{ SUSPENSION_SOURCE_LABELS[item.source] }}）
+              第{{ item.idx }}章 · {{ item.title }}（{{ SUSPENSION_SOURCE_LABELS[item.source] }}）——{{ item.reason }}
+              <span v-if="item.detail.quote" class="muted small">「{{ item.detail.quote }}」</span>
             </li>
           </ul>
           <div class="modal-actions">

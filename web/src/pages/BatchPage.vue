@@ -165,7 +165,7 @@ onMounted(load);
         >
           <strong>【{{ BATCH_STOP_REASON_LABELS[batchRun.summary.stopped.reason] }}】</strong>{{ batchRun.summary.stopped.message }}
           <span class="muted small">
-            · 完成 {{ batchRun.summary.completedIdx.length }} 章 / {{ batchRun.summary.charCount }} 字 · 挂起 {{ batchRun.summary.suspensions }} 条 · 耗时 {{ formatElapsed(batchRun.summary.elapsedMs) }}
+            · 完成 {{ batchRun.summary.completedIdx.length }} 章 / {{ batchRun.summary.charCount }} 字 · 挂起 {{ batchRun.summary.suspensions }} 条<template v-if="batchRun.summary.autoResolved > 0"> · 检测自动放行 {{ batchRun.summary.autoResolved }} 条</template> · 耗时 {{ formatElapsed(batchRun.summary.elapsedMs) }}
           </span>
           <RouterLink v-if="batchRun.summary.suspensions > 0" :to="`/books/${bookId}/suspensions`" class="btn btn-ghost small">去挂起队列 →</RouterLink>
         </div>
