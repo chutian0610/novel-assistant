@@ -1286,3 +1286,53 @@ h3 {
 .echo-result-link {
   padding: 0;
 }
+
+/* 写作台编辑器 + 本章指标侧栏（D3 拆双页：/writing 精修一页全） */
+.writing-editor-grid {
+  display: flex;
+  gap: 14px;
+  align-items: stretch;
+}
+.writing-editor-grid .writing-editor {
+  flex: 1;
+  min-width: 0;
+}
+.writing-metrics {
+  width: 210px;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+.writing-metrics h3 {
+  margin: 0 0 6px;
+}
+.writing-metric-score {
+  margin: 0 0 8px;
+}
+.writing-metric-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.writing-metric-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.writing-metric-list .metric-pass::before {
+  content: '✓ ';
+  color: var(--ok);
+}
+.writing-metric-list .metric-fail::before {
+  content: '✗ ';
+  color: var(--danger);
+}
+.writing-metric-list .metric-skip::before {
+  content: '– ';
+  color: var(--muted);
+}
