@@ -111,7 +111,7 @@ const llm = new FakeLLM({
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `PORT` | `8788` | 后端端口 |
-| `DB_PATH` | `data/novel-assistant.sqlite` | SQLite 库文件路径（相对路径以仓库根为工作目录） |
+| `DB_PATH` | `data/dev.sqlite` | SQLite 库文件路径（相对路径以仓库根为工作目录） |
 | `WEB_DIST` | `web/dist` | 生产模式静态资源目录（存在 `index.html` 才托管） |
 | `BACKEND_ORIGIN`（vite） | `http://localhost:8788` | dev 代理 `/api` 与 `/health` 的目标 |
 | `LLM_TIMEOUT_MS` | `300000` | 单次 LLM 请求超时（毫秒）。思考型/本地模型生成长输出常超 30s，勿调回小值 |
@@ -122,18 +122,26 @@ const llm = new FakeLLM({
 - 生产：`npm start`（构建 web + 单进程托管 :8788）。
 - 端口冲突：后端 `PORT=xxxx npm run dev`，同时给 vite 设 `BACKEND_ORIGIN=http://localhost:xxxx`。
 - LLM 配置不走环境变量：在设置页（`/api/settings/*`）配置供应商与任务路由，运行时切换即时生效。
-- 隔离实例（事实上的主力开发环境：验收/试验/长跑实验，不碰开发库）：`npm run dev:isolated`——后端 `:8801` + 独立库 `data/test-e2e.sqlite` + 前端 `:5175`。健康检查：`curl http://localhost:8801/health`。
-- e2e 冒烟：`npm run test:e2e`（Playwright）自带第三套环境——后端 `:8811` + 前端 `:5176` + 库 `data/e2e-playwright.sqlite`。每轮由 globalSetup 清空重建，用例经 API 自建数据、互不依赖库的既往状态。
+- 隔离实例（事实上的主力开发环境：验收/试验/长跑实验，不碰开发库）：`npm run dev:isolated`——后端 `:8801` + 独立库 `data/local.sqlite` + 前端 `:5175`。健康检查：`curl http://localhost:8801/health`。
+- e2e 冒烟：`npm run test:e2e`（Playwright）自带第三套环境——后端 `:8811` + 前端 `:5176` + 库 `data/e2e.sqlite`。每轮启动前由 `e2e:server` 脚本清空重建，用例经 API 自建数据、互不依赖库的既往状态。
 
-三套环境端口互不重叠（dev 8788/5173、隔离 8801/5175、e2e 8811/5176），可并存。术语（开发库/隔离库/临时库/e2e 库）以根目录 [GLOSSARY.md](../GLOSSARY.md) 为准。`data/` 库文件归属与重置：
+三套环境端口互不重叠（dev 8788/5173、隔离 8801/5175、e2e 8811/5176），可并存。术语（开发库/隔离库/临时库/e2e 库）以根目录 [GLOSSARY.md](../GLOSSARY.md) 为准。`data/` 库文件归属与重置（统一入口 `npm run db:reset <dev|local|e2e|all>`）：
+
+```
+data/
+├── dev.sqlite    # 开发/生产默认库——干净起点
+├── local.sqlite  # 隔离实例手动验收/仿真库——持久，装真实数据
+├── e2e.sqlite    # Playwright 冒烟库——每轮清空重建
+└── logs/         # 长跑实验日志与哨兵
+```
 
 | 文件 | 归属 | 重置 |
 | --- | --- | --- |
-| `data/novel-assistant.sqlite` | 开发/生产默认库 | 停进程后删文件，下次启动自动重建（迁移自动跑） |
-| `data/test-e2e.sqlite` | 隔离实例手动验收库 | 同上；长跑实验收尾清数据即删此文件 |
-| `data/e2e-playwright.sqlite` | Playwright e2e 库 | 平时无需管；彻底重置同样删文件 |
+| `data/dev.sqlite` | 开发/生产默认库 | `npm run db:reset dev`（停进程后执行，下次启动自动重建迁移） |
+| `data/local.sqlite` | 隔离实例手动验收/仿真库 | `npm run db:reset local`；长跑实验收尾清数据即此命令 |
+| `data/e2e.sqlite` | Playwright 冒烟库 | 每轮自动清；手动重置 `npm run db:reset e2e` |
 
-`-wal`/`-shm` 是 SQLite 预写日志伴生文件，删库时一并删；`data/` 下还可能留有长跑实验日志（`*-server.log` 等），可随手清理。
+清库即删文件（含 `-wal`/`-shm` 伴生文件），各启动流程按需重建；单测的临时库不经此处（每用例独立、跑完即删）。
 
 ### 长跑实验纪律（batch 连跑/数小时任务）
 
