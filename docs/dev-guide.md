@@ -124,6 +124,14 @@ const llm = new FakeLLM({
 - LLM 配置不走环境变量：在设置页（`/api/settings/*`）配置供应商与任务路由，运行时切换即时生效。
 - 隔离实例（验收/试验用，不碰开发库）：`npm run dev:isolated`——后端 `:8801` + 独立库 `data/test-e2e.sqlite` + 前端 `:5175`。健康检查：`curl http://localhost:8801/health`。
 
+### 长跑实验纪律（batch 连跑/数小时任务）
+
+V4 实验教训（详见 `docs/research/batch-experiment-v4.md`）：
+
+1. **起进程一律 `setsid ... < /dev/null &`** 完全脱离会话——nohup 挂在会话下的进程会随会话中断/重启电脑一起死。
+2. **续跑前先确认旧进程死透**：`pgrep -f "batch-generate"` 为空再发起新 batch。服务端有同书互斥锁兜底（suspended 阻塞 / running 且 10 分钟内有活动 409），但操作纪律是第一道防线。
+3. **日志与哨兵写 `data/`**（如 `data/e2e-server.log`）——`/tmp` 会被系统清理且进程死亡后无从诊断。
+
 ## 工单与协作约定
 
 - Issue 与规格全部放 GitHub Issues，用 `gh` CLI 操作；五个 triage 标签见 [`docs/agents/triage-labels.md`](agents/triage-labels.md)，命令模板见 [`docs/agents/issue-tracker.md`](agents/issue-tracker.md)。
