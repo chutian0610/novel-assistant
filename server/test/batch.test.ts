@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { FakeLLM } from '../src/llm/fake';
 import type { FakeLLMScript } from '../src/llm/fake';
-import { draftResult, PASS_TEXT, semanticResult } from './text-fixtures';
+import { draftResult, FAIL_TEXT, PASS_TEXT, semanticResult, STILL_BAD_REWRITE } from './text-fixtures';
 import type { ChatRequest, ChatResult, TaskType } from '../src/llm/types';
 import {
   batchAndWait,
@@ -417,4 +417,57 @@ it('单章生成走同一任务模型：202 发起、收尾 done 且落 summary�
   expect(done.summary.completedIdx).toEqual([1]);
   expect(done.summary.stopped).toMatchObject({ reason: 'none' });
   expect(env.db.prepare('SELECT COUNT(*) AS count FROM chapters').get()).toMatchObject({ count: 1 });
+});
+
+it('auto 预设：检测类挂起闸门内自动放行（留痕），连跑不停机（#70）', async () => {
+  const badRewrite = draftResult(STILL_BAD_REWRITE);
+  const llm = new FakeLLM({
+    respond: { verify: semanticResult([]), extract: extractResult(EXTRACT_PAYLOAD) },
+    respondSequence: { draft: [draftResult(FAIL_TEXT), badRewrite, badRewrite] },
+  });
+  const { env, bookId } = await seedBatchBook(llm, 1);
+  await setConfig(env.request, { mode: 'auto', autoRunLimit: 5 });
+
+  const fs = await import('node:fs');
+  const logPath = `data/batch-verdicts-book${bookId}.json`;
+  fs.rmSync(logPath, { force: true }); // 先清残留（bookId 跨运行复用 1）
+
+  const res = await batch(env, bookId);
+  expect(res.status).toBe(200);
+  expect(res.body.completedIdx).toEqual([1]); // 检测未达标也自动放行提交，连跑继续
+
+  // 挂起项全部 ignore 消化
+  const items = env.db.prepare('SELECT status, resolution FROM pipeline_suspensions').all() as Array<{ status: string; resolution: string }>;
+  expect(items.length).toBeGreaterThan(0);
+  expect(items.every((item) => item.status === 'resolved' && item.resolution === 'ignore')).toBe(true);
+
+  // 汇总卡可见性：autoResolved 计数
+  const done = await waitSettled(env, bookId);
+  expect(done.summary.autoResolved).toBe(items.length);
+  expect(done.summary.stopped).toMatchObject({ reason: 'precondition' }); // 只 1 条章纲，跑完前置停
+
+  // 裁决留痕 JSON
+  expect(fs.existsSync(logPath)).toBe(true);
+  const log = JSON.parse(fs.readFileSync(logPath, 'utf-8')) as Array<{ rule: string; idx: number }>;
+  expect(log.length).toBe(items.length);
+  expect(log.every((entry) => entry.rule === 'detection-auto-ignore' && entry.idx === 1)).toBe(true);
+  fs.rmSync(logPath, { force: true }); // 测试不污染仓库 data/
+});
+
+it('协作预设：检测类挂起仍停人（#70 不改变协作语义）', async () => {
+  const badRewrite = draftResult(STILL_BAD_REWRITE);
+  const llm = new FakeLLM({
+    respond: { verify: semanticResult([]), extract: extractResult(EXTRACT_PAYLOAD) },
+    respondSequence: { draft: [draftResult(FAIL_TEXT), badRewrite, badRewrite] },
+  });
+  const { env, bookId } = await seedBatchBook(llm, 1);
+  // 默认协作预设：闸门不自动放行，单章 generate 挂起待人（收件箱语义）
+  const gen = await generateAndWait(env, bookId, 1);
+  expect(gen.status).toBe(200);
+  expect(gen.body.run).toMatchObject({ status: 'suspended', stage: 'fix' });
+  expect(gen.body.chapter).toBeNull();
+  const pending = env.db
+    .prepare("SELECT COUNT(*) AS count FROM pipeline_suspensions WHERE status = 'pending'")
+    .get() as { count: number };
+  expect(pending.count).toBeGreaterThan(0);
 });

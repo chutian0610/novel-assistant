@@ -30,6 +30,7 @@ function doneSummary() {
     nextIdx: 2,
     charCount: 100,
     suspensions: 0,
+    autoResolved: 0,
     elapsedMs: 5,
   };
 }

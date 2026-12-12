@@ -1142,12 +1142,21 @@ h3 {
   gap: 8px;
   padding: 14px 16px;
   border: 1px solid var(--border);
-  border-left: 3px solid var(--danger);
+  border-left: 3px solid var(--border);
   border-radius: 6px;
   background: #fff;
 }
-.suspension-card:has(.chip:not(.writing-chip-failed)) {
+/* 审批收件箱分级色（D4 #70）：事实矛盾=警示黄，检测未达标=中性灰；终态失败仍用 danger */
+.suspension-card.semantic {
   border-left-color: var(--warn-text);
+}
+.suspension-chip-warn {
+  color: var(--warn-text);
+  background: var(--warn-bg);
+}
+.suspension-chip-neutral {
+  color: var(--muted);
+  background: var(--bg);
 }
 .suspension-head {
   display: flex;
@@ -1342,4 +1351,43 @@ h3 {
   display: flex;
   gap: 8px;
   align-items: center;
+}
+
+/* 审批收件箱（D4 #70）：按章分组折叠 + 勾选批量 */
+.suspension-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.suspension-group {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.suspension-group-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  cursor: pointer;
+  user-select: none;
+}
+.suspension-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 14px 14px;
+}
+.suspension-check {
+  display: flex;
+  align-items: center;
+}
+
+.suspension-facthint {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--warn-text);
+  border-radius: 6px;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 13px;
 }

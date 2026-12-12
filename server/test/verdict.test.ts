@@ -4,12 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTestApp } from './helpers';
 import { FakeLLM } from '../src/llm/fake';
+import { appendVerdictLog, verdictLogPath } from '../src/pipeline/verdict-log';
 import {
   applyVerdictRules,
   applyVerdictRulesToBook,
-  appendVerdictLog,
-  verdictLogPath,
-  type VerdictLogEntry,
 } from '../src/pipeline/verdict';
 import { createSuspension, listSuspensions } from '../src/pipeline/store';
 
