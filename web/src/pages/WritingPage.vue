@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { RouterLink, useRoute } from 'vue-router';
+import { RouterLink, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
+import { useDirtyGuard } from '../composables/useDirtyGuard';
 import type {
   BatchResult,
   Book,
@@ -112,6 +113,9 @@ const newChapterIdx = ref<number | null>(null);
 const detailRun = computed(() => detail.value?.run ?? null);
 const editorDirty = computed(() => detail.value !== null && editorContent.value !== detail.value.chapter.content);
 
+// D2 丢稿守卫（#68）：切章/echo 点击/路由离开三入口共用，dirty 时弹确认
+const { visible: dirtyModalVisible, confirmLeave, settle: settleDirtyGuard } = useDirtyGuard(() => editorDirty.value);
+
 function formatTime(raw: string): string {
   return raw.replace('T', ' ').slice(0, 16);
 }
@@ -141,6 +145,9 @@ function queueStatusClass(item: QueueItem): string {
 /** 全自动连跑：从第一个未完成章连续生成至上限（挂起/失败即停，断点已落盘） */
 async function runBatch() {
   if (batchRunning.value) return;
+  // 完成后会定位到最后一章；dirty 先确认丢弃，避免收尾覆盖丢稿
+  if (!(await confirmLeave())) return;
+  discardDirty();
   batchRunning.value = true;
   generateError.value = null;
   try {
@@ -174,8 +181,24 @@ async function select(idx: number) {
   }
 }
 
+/**
+ * 用户发起的切章（章节列表/echo 点击）：dirty 先过守卫，再由 select 覆盖缓冲即丢弃。
+ * 程序内定位（生成/连跑完成后的跳转）不经此——入口已确认并 discard，无需二次询问。
+ */
+async function openChapter(idx: number) {
+  if (await confirmLeave()) await select(idx);
+}
+
+/** 显式丢弃未保存修改：生成/连跑/回退等动作入口确认后调用，保证收尾定位跳转时 buffer 干净 */
+function discardDirty() {
+  if (detail.value !== null) editorContent.value = detail.value.chapter.content;
+}
+
 async function generate() {
   if (newChapterIdx.value === null || generating.value) return;
+  // 完成后会定位到新章；dirty 先确认丢弃，避免收尾覆盖丢稿
+  if (!(await confirmLeave())) return;
+  discardDirty();
   generating.value = true;
   generateError.value = null;
   try {
@@ -221,7 +244,9 @@ async function saveEdit() {
 async function revert(snapshotId: number) {
   if (detail.value === null) return;
   const snapshot = detail.value.snapshots.find((item) => item.id === snapshotId);
-  if (!window.confirm(`回退到「${snapshot ? SNAPSHOT_SOURCE_LABELS[snapshot.source] : '快照'}」（${formatTime(snapshot?.createdAt ?? '')}）？当前正文会成为一条新快照。`)) return;
+  const dirtyNote = editorDirty.value ? '未保存的修改将被丢弃。' : '';
+  if (!window.confirm(`回退到「${snapshot ? SNAPSHOT_SOURCE_LABELS[snapshot.source] : '快照'}」（${formatTime(snapshot?.createdAt ?? '')}）？当前正文会成为一条新快照。${dirtyNote}`)) return;
+  discardDirty();
   actionError.value = null;
   try {
     await api.post(`/api/books/${bookId.value}/chapters/${detail.value.chapter.idx}/revert`, { snapshotId });
@@ -284,7 +309,9 @@ async function load() {
   }
 }
 
-// 同组件路由复用（/books/1/writing → /books/2/writing）时重载
+// 离开/同组件换书先过 dirty 守卫；确认后 watch(bookId)→load 的 select 直接覆盖缓冲
+onBeforeRouteLeave(confirmLeave);
+onBeforeRouteUpdate(confirmLeave);
 watch(bookId, load);
 onMounted(load);
 </script>
@@ -380,7 +407,7 @@ onMounted(load);
             type="button"
             class="writing-row"
             :class="{ 'writing-row-active': item.idx === selectedIdx }"
-            @click="select(item.idx)"
+            @click="openChapter(item.idx)"
           >
             <span class="writing-row-title">第{{ item.idx }}章 {{ item.title }}</span>
             <span class="muted small">{{ item.charCount }} 字 · {{ formatTime(item.updatedAt) }}</span>
@@ -396,7 +423,7 @@ onMounted(load);
         <section class="panel">
           <div class="panel-head">
             <h2>第{{ detail.chapter.idx }}章 {{ detail.chapter.title }}</h2>
-            <span class="muted small">{{ detail.chapter.charCount }} 字 · 更新于 {{ formatTime(detail.chapter.updatedAt) }}</span>
+            <span class="muted small">{{ editorContent.length }} 字<template v-if="editorDirty">（已保存 {{ detail.chapter.charCount }} 字）</template> · 更新于 {{ formatTime(detail.chapter.updatedAt) }}</span>
           </div>
           <p v-if="detailRun && detailRun.status === 'suspended'" class="error-text">
             本章已挂起（fix 重写轮次用尽或语义核查发现事实矛盾），需到
@@ -442,7 +469,7 @@ onMounted(load);
             <p v-if="echoError" class="error-text small">{{ echoError }}</p>
             <ul v-else-if="echoResults && echoResults.items.length > 0" class="echo-results">
               <li v-for="(item, index) in echoResults.items" :key="`${item.idx}-${item.chunk}-${index}`">
-                <button class="btn btn-ghost small echo-result-link" type="button" @click="select(item.idx)">
+                <button class="btn btn-ghost small echo-result-link" type="button" @click="openChapter(item.idx)">
                   第{{ item.idx }}章·块{{ item.chunk }}
                 </button>
                 <span class="muted small">{{ (item.similarity * 100).toFixed(0) }}%</span>
@@ -473,5 +500,20 @@ onMounted(load);
         </section>
       </template>
     </template>
+
+    <!-- D2 丢稿守卫（#68）：dirty 时切章/离开的确认模态 -->
+    <div v-if="dirtyModalVisible" class="modal-overlay" @click.self="settleDirtyGuard(false)">
+      <div class="modal-panel">
+        <div class="panel-head">
+          <h3>未保存的修改</h3>
+          <button class="btn btn-ghost" type="button" @click="settleDirtyGuard(false)">关闭</button>
+        </div>
+        <p>当前章有未保存修改，离开将丢失。仍要离开吗？</p>
+        <div class="modal-actions">
+          <button class="btn" type="button" @click="settleDirtyGuard(false)">留在编辑器</button>
+          <button class="btn btn-danger-ghost" type="button" @click="settleDirtyGuard(true)">放弃修改并离开</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

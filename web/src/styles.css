@@ -494,6 +494,12 @@ h3 {
   padding: 18px 22px;
   box-shadow: 0 12px 40px rgba(15, 22, 30, 0.25);
 }
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
 .editor-form {
   display: flex;
   flex-direction: column;

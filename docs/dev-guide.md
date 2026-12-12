@@ -40,7 +40,7 @@ spec 规定，四条（`server/test/helpers.ts` 头注原文）：
 3. **真实 SQLite 临时库**（`mkdtemp` 建临时目录，afterEach 清理）；
 4. **除此之外不 mock 任何东西**。
 
-单测文件放 `server/test/<域>.test.ts`；`helpers.ts` 与 `text-fixtures.ts` 是支撑夹具，不是测试（vitest 只收纳 `**/*.test.ts`）。
+单测文件放 `server/test/<域>.test.ts`；`helpers.ts` 与 `text-fixtures.ts` 是支撑夹具，不是测试。前端纯逻辑（组合式/工具函数）的单测放 `web/src/composables/<名>.test.ts` 等源码旁（vitest 同时收纳 `server/test/**` 与 `web/src/**`）。
 
 ### e2e（Playwright）
 
