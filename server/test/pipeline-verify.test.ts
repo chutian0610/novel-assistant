@@ -15,6 +15,7 @@ import {
 import {
   configureRoute,
   createTestApp,
+  generateAndWait,
   seedBook,
   seedCharacterState,
   seedChapterOutline,
@@ -49,7 +50,7 @@ async function seedPipelineBook(llm: FakeLLM, options: SeedOptions = {}) {
 }
 
 async function generate(env: ReturnType<typeof createTestApp>, bookId: number, idx = 1) {
-  return env.request.post(`/api/books/${bookId}/chapters/${idx}/generate`);
+  return generateAndWait(env, bookId, idx);
 }
 
 async function pendingSuspensions(env: ReturnType<typeof createTestApp>, bookId: number) {

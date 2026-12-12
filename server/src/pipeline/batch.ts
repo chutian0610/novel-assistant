@@ -15,13 +15,21 @@ import { getChapter, getRun, toCompactRun, type ChapterRecord, type CompactRun }
  * - suspended：任一章闸门未过挂起——后续章一律停止（挂起章节阻塞后续），到挂起队列处理后恢复；
  * - error：阶段失败（LLM 出错/路由未配置等），断点已落盘，修复后连跑自动从断点续跑；
  * - precondition：章纲用尽或未批准；
+ * - stopped：人工停止（异步任务的优雅停：当前章跑完 commit 后停，不开新章）；
  * - none：没有待生成的章节（全部已提交）。
  *
  * 复用单章管线（runChapterPipeline）的断点续跑契约：已完成章自动跳过（不重跑不重复计费），
  * 半成品章从落盘断点继续。协作预设（collaborative）不走本入口——逐章审阅语义（API 层 409）。
  */
 
-export type BatchStopReason = 'limit' | 'suspended' | 'error' | 'precondition' | 'none';
+export type BatchStopReason = 'limit' | 'suspended' | 'error' | 'precondition' | 'stopped' | 'none';
+
+/** 异步任务的进度/停止钩子：batch-runner 传入（每章开头查停止标志、汇报当前章） */
+export interface BatchControl {
+  shouldStop(): boolean;
+  onChapterStart(idx: number): void;
+  onChapterDone(idx: number): void;
+}
 
 export interface BatchChapterOutcome {
   idx: number;
@@ -60,12 +68,14 @@ function nextPendingIdx(db: DB, bookId: number): number | null {
   return null;
 }
 
-/** 全自动连跑：按上限连续生成，遇挂起/失败/前置缺失即停（详见模块注释的停止规则） */
+/** 全自动连跑：按上限连续生成，遇挂起/失败/前置缺失即停（详见模块注释的停止规则）。
+ *  control 供异步任务层注入：每章开头查停止标志（优雅停），并汇报当前章供进度轮询。 */
 export async function runBatch(
   db: DB,
   llm: LLMProvider,
   bookId: number,
-  config: PipelineConfig
+  config: PipelineConfig,
+  control?: BatchControl
 ): Promise<BatchResult> {
   const startIdx = nextPendingIdx(db, bookId);
   if (startIdx === null) {
@@ -79,6 +89,19 @@ export async function runBatch(
   const completed: BatchChapterOutcome[] = [];
   let idx = startIdx;
   for (let round = 0; round < config.autoRunLimit; round++) {
+    // 优雅停：不再开新章；当前章在上一轮已 commit 完整落盘，无半成品
+    if (control?.shouldStop()) {
+      return {
+        completed,
+        stopped: {
+          reason: 'stopped',
+          idx: null,
+          message: `人工停止：本次连跑已完成 ${completed.length} 章后停止；断点已保留，再次连跑即从第 ${idx} 章继续`,
+        },
+        nextIdx: idx,
+      };
+    }
+    control?.onChapterStart(idx);
     let result;
     try {
       result = await runChapterPipeline(db, llm, bookId, idx);
@@ -109,6 +132,7 @@ export async function runBatch(
       };
     }
     completed.push({ idx, chapter: result.chapter, run: toCompactRun(result.run) });
+    control?.onChapterDone(idx);
     idx += 1;
   }
 

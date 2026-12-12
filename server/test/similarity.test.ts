@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FakeLLM } from '../src/llm/fake';
 import type { SimilarityReport } from '../src/chapterblocks/similarity';
-import { configureRoute, createTestApp, seedBook, seedChapterOutline, seedVolume, type TestEnv } from './helpers';
+import { configureRoute, createTestApp, generateAndWait, seedBook, seedChapterOutline, seedVolume, type TestEnv } from './helpers';
 import { PASS_TEXT, draftResult, semanticResult } from './text-fixtures';
 
 /**
@@ -17,7 +17,8 @@ const chapterContent = (idx: number) => `${fillerOf(idx)}\n\n${BRIDGE}`;
 /** 落稿三章（PASS_TEXT 保证过闸）后逐章编辑为自定义内容（触发块向量重灌） */
 async function setupThreeChapters(): Promise<{ request: TestEnv['request']; bookId: number }> {
   const llm = new FakeLLM({ respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]) } });
-  const { request } = createTestApp(llm);
+  const env = createTestApp(llm);
+  const { request } = env;
   const book = await seedBook(request);
   const volume = await seedVolume(request, book.id);
   for (let idx = 1; idx <= 3; idx++) {
@@ -26,7 +27,7 @@ async function setupThreeChapters(): Promise<{ request: TestEnv['request']; book
   }
   for (const task of ['draft', 'verify', 'embed'] as const) await configureRoute(request, task);
   for (let idx = 1; idx <= 3; idx++) {
-    const res = await request.post(`/api/books/${book.id}/chapters/${idx}/generate`, {});
+    const res = await generateAndWait(env, book.id, idx);
     expect(res.status).toBe(200);
     const patch = await request.patch(`/api/books/${book.id}/chapters/${idx}`, { content: chapterContent(idx) });
     expect(patch.status).toBe(200);

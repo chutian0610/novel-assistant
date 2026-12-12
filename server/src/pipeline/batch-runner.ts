@@ -1,0 +1,225 @@
+import type { DB } from '../db/open';
+import type { LLMProvider } from '../llm/types';
+import { PackingRangeError } from '../packing/pack';
+import { runBatch, type BatchControl, type BatchResult, type BatchStopReason } from './batch';
+import { getPipelineConfig } from './config';
+import { PipelinePreconditionError, runChapterPipeline } from './run';
+import { toCompactRun } from './store';
+
+/**
+ * 异步任务层（#67 D1）：连跑/单章生成脱离 HTTP 请求进程内后台执行。
+ * POST 改 202 立即返回任务 id；前端轮询 GET batch-run；POST stop 写 stopping，
+ * 由循环在章界优雅停（当前章 commit 完整落盘后停，无半成品章）。
+ *
+ * 生命周期落 batch_runs 表（summary JSON 落汇总）；进程内 active 注册表持有
+ * 在跑任务的 Promise（重启即失——重启后 running/stopping 行惰性标 interrupted，
+ * 章节断点在 pipeline_runs，重新连跑幂等续跑）。
+ */
+
+export type BatchTaskScope = 'batch' | 'single';
+export type BatchTaskStatus = 'running' | 'stopping' | 'done' | 'interrupted';
+
+/** 任务汇总（batch_runs.summary JSON）：汇总卡（章数/字数/挂起数/耗时）与结束原因 */
+export interface BatchTaskSummary {
+  completedIdx: number[];
+  stopped: { reason: BatchStopReason; idx: number | null; message: string };
+  nextIdx: number | null;
+  /** 完成章的字数合计 */
+  charCount: number;
+  /** 结束时本书待裁决挂起数（汇总卡直达挂起页用） */
+  suspensions: number;
+  elapsedMs: number;
+}
+
+export interface BatchRunRow {
+  id: number;
+  book_id: number;
+  scope: BatchTaskScope;
+  status: BatchTaskStatus;
+  target_idx: number | null;
+  current_idx: number | null;
+  stop_message: string | null;
+  summary: string | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+/** 进程内活跃任务注册表：重启即空，GET 侧据此把孤儿 running 行标 interrupted */
+const active = new Map<number, Promise<void>>();
+
+export function isTaskAlive(runId: number): boolean {
+  return active.has(runId);
+}
+
+export function createTask(db: DB, bookId: number, scope: BatchTaskScope, targetIdx: number | null): number {
+  const info = db
+    .prepare('INSERT INTO batch_runs (book_id, scope, target_idx) VALUES (?, ?, ?)')
+    .run(bookId, scope, targetIdx);
+  return Number(info.lastInsertRowid);
+}
+
+function setCurrentIdx(db: DB, runId: number, idx: number): void {
+  db.prepare('UPDATE batch_runs SET current_idx = ? WHERE id = ?').run(idx, runId);
+}
+
+function finishTask(db: DB, runId: number, summary: BatchTaskSummary): void {
+  db.prepare("UPDATE batch_runs SET status = 'done', summary = ?, finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").run(
+    JSON.stringify(summary),
+    runId
+  );
+  active.delete(runId);
+}
+
+/** 优雅停：running → stopping；循环在章界看到后跑完当前章即收（单章任务不可停——无章界） */
+export function requestStop(db: DB, bookId: number): BatchRunRow | null {
+  const row = getActiveTask(db, bookId);
+  if (!row || row.scope !== 'batch') return null;
+  db.prepare("UPDATE batch_runs SET status = 'stopping' WHERE id = ?").run(row.id);
+  return { ...row, status: 'stopping' };
+}
+
+/** 进程重启清扫：任何 running/stopping 行的循环都已随旧进程消失 → interrupted */
+export function markInterrupted(db: DB): void {
+  db.prepare("UPDATE batch_runs SET status = 'interrupted', stop_message = '进程重启中断', finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status IN ('running', 'stopping')").run();
+}
+
+/** 惰性兜底：行仍 running/stopping 但进程内无活跃 Promise（重启漏网）→ 标 interrupted。
+ *  就地改写传入行（status/stop_message/finished_at），调用方的投影与库一致。 */
+export function settleIfOrphan(db: DB, row: BatchRunRow): BatchTaskStatus {
+  if ((row.status === 'running' || row.status === 'stopping') && !active.has(row.id)) {
+    row.status = 'interrupted';
+    row.stop_message = '进程重启中断';
+    row.finished_at = new Date().toISOString();
+    db.prepare(
+      "UPDATE batch_runs SET status = 'interrupted', stop_message = ?, finished_at = ? WHERE id = ?"
+    ).run(row.stop_message, row.finished_at, row.id);
+    return 'interrupted';
+  }
+  return row.status;
+}
+
+export function getActiveTask(db: DB, bookId: number): BatchRunRow | null {
+  return (
+    (db
+      .prepare("SELECT * FROM batch_runs WHERE book_id = ? AND status IN ('running', 'stopping') ORDER BY id DESC LIMIT 1")
+      .get(bookId) as BatchRunRow | undefined) ?? null
+  );
+}
+
+/** 最新任务（活跃优先，供 GET batch-run；无任务返回 null） */
+export function getLatestTask(db: DB, bookId: number): BatchRunRow | null {
+  return (
+    (db.prepare('SELECT * FROM batch_runs WHERE book_id = ? ORDER BY id DESC LIMIT 1').get(bookId) as BatchRunRow | undefined) ??
+    null
+  );
+}
+
+function pendingSuspensions(db: DB, bookId: number): number {
+  return (
+    db.prepare("SELECT COUNT(*) AS count FROM pipeline_suspensions WHERE book_id = ? AND status = 'pending'").get(bookId) as {
+      count: number;
+    }
+  ).count;
+}
+
+function toSummary(
+  db: DB,
+  bookId: number,
+  startedAt: number,
+  result: Pick<BatchResult, 'completed' | 'stopped' | 'nextIdx'>
+): BatchTaskSummary {
+  return {
+    completedIdx: result.completed.map((item) => item.idx),
+    stopped: result.stopped,
+    nextIdx: result.nextIdx,
+    charCount: result.completed.reduce((sum, item) => sum + item.chapter.content.length, 0),
+    suspensions: pendingSuspensions(db, bookId),
+    elapsedMs: Date.now() - startedAt,
+  };
+}
+
+/** 发起连跑任务：前置校验已在 API 层完成；返回任务 id，循环后台执行 */
+export function startBatchTask(db: DB, llm: LLMProvider, bookId: number): number {
+  const runId = createTask(db, bookId, 'batch', null);
+  const startedAt = Date.now();
+  const config = getPipelineConfig(db);
+  const control: BatchControl = {
+    shouldStop: () => {
+      const row = db.prepare('SELECT status FROM batch_runs WHERE id = ?').get(runId) as { status: string } | undefined;
+      return row?.status === 'stopping';
+    },
+    onChapterStart: (idx) => setCurrentIdx(db, runId, idx),
+    onChapterDone: () => {},
+  };
+  const promise = runBatch(db, llm, bookId, config, control)
+    .then((result) => finishTask(db, runId, toSummary(db, bookId, startedAt, result)))
+    .catch((cause) => {
+      // runBatch 内部已兜底阶段错误；此处只剩编程错误——落盘成 error 停止，不让任务悬挂
+      const message = cause instanceof Error ? cause.message : String(cause);
+      finishTask(db, runId, {
+        completedIdx: [],
+        stopped: { reason: 'error', idx: null, message: `连跑任务异常终止：${message}` },
+        nextIdx: null,
+        charCount: 0,
+        suspensions: pendingSuspensions(db, bookId),
+        elapsedMs: Date.now() - startedAt,
+      });
+    });
+  active.set(runId, promise);
+  return runId;
+}
+
+/** 发起单章任务（范围 1 章的同一套任务模型）：完成/挂起/失败都落 summary */
+export function startSingleTask(db: DB, llm: LLMProvider, bookId: number, idx: number): number {
+  const runId = createTask(db, bookId, 'single', idx);
+  const startedAt = Date.now();
+  setCurrentIdx(db, runId, idx);
+  const promise = runChapterPipeline(db, llm, bookId, idx)
+    .then((result) => {
+      if (result.chapter === null) {
+        return {
+          completed: [],
+          stopped: {
+            reason: 'suspended' as BatchStopReason,
+            idx,
+            message: `第 ${idx} 章闸门未过已挂起（fix 重写轮次用尽或语义核查发现事实矛盾）；到挂起队列处理后可自动提交`,
+          },
+          nextIdx: idx,
+        };
+      }
+      return {
+        completed: [{ idx, chapter: result.chapter, run: toCompactRun(result.run) }],
+        stopped: { reason: 'none' as BatchStopReason, idx: null, message: `第 ${idx} 章已落稿提交` },
+        nextIdx: null,
+      };
+    })
+    .catch((cause) => {
+      if (cause instanceof PipelinePreconditionError || cause instanceof PackingRangeError) {
+        return {
+          completed: [],
+          stopped: { reason: 'precondition' as BatchStopReason, idx, message: `第 ${idx} 章无法启动：${cause instanceof Error ? cause.message : String(cause)}` },
+          nextIdx: idx,
+        };
+      }
+      const message = cause instanceof Error ? cause.message : String(cause);
+      return {
+        completed: [],
+        stopped: { reason: 'error' as BatchStopReason, idx, message: `第 ${idx} 章生成失败：${message}` },
+        nextIdx: idx,
+      };
+    })
+    .then((result) => finishTask(db, runId, toSummary(db, bookId, startedAt, result)));
+  active.set(runId, promise);
+  return runId;
+}
+
+/** 等待任务收尾（测试夹具：FakeLLM 即时返回，轮询兜底真实异步边界） */
+export async function waitTaskSettled(db: DB, bookId: number, timeoutMs = 5000): Promise<BatchRunRow> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const row = getLatestTask(db, bookId);
+    if (row && row.status !== 'running' && row.status !== 'stopping') return row;
+    if (Date.now() > deadline) throw new Error(`任务未在 ${timeoutMs}ms 内收尾：${row ? row.status : '无任务'}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}

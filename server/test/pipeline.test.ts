@@ -11,6 +11,7 @@ import {
 import {
   configureRoute,
   createTestApp,
+  generateAndWait,
   seedBook,
   seedBookMaterial,
   seedCharacterState,
@@ -22,9 +23,9 @@ import {
 /** PASS_TEXT 首句换行版（八维仍全过；用于滚动摘要的空白压平断言） */
 const PASS_TEXT_WITH_NL = PASS_TEXT.replace('。', '。\n');
 
-/** 通过 API 启动/续跑第 idx 章的生成管线 */
+/** 通过 API 启动/续跑第 idx 章的生成管线（#67 异步任务：等收尾后还原同步契约） */
 async function generate(env: ReturnType<typeof createTestApp>, bookId: number, idx: number) {
-  return env.request.post(`/api/books/${bookId}/chapters/${idx}/generate`);
+  return generateAndWait(env, bookId, idx);
 }
 
 /** 闭环管线的路由需求：draft（初稿/重写）+ verify（语义核查） */

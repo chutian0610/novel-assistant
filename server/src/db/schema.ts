@@ -567,4 +567,25 @@ export const MIGRATIONS: readonly string[] = [
   UPDATE llm_providers SET kind = 'embedding'
   WHERE id IN (SELECT provider_id FROM llm_task_routes WHERE task = 'embed' AND provider_id IS NOT NULL);
   `,
+
+  // v21：异步任务模型（#67 D1）——连跑/单章生成脱离 HTTP 请求，进程内后台执行（202 立即
+  // 返回，GET 轮询，POST 停止写 stopping；优雅停=当前章 commit 后停，不产生半成品章）。
+  // summary JSON 落汇总（完成章数/字数/挂起数/耗时/停止原因）；current_idx 供进度轮询。
+  // 进程重启后 running/stopping 惰性标 interrupted（章节断点在 pipeline_runs，续跑幂等）。
+  `
+  CREATE TABLE batch_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    scope TEXT NOT NULL CHECK (scope IN ('batch', 'single')),
+    status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'stopping', 'done', 'interrupted')),
+    target_idx INTEGER,
+    current_idx INTEGER,
+    stop_message TEXT,
+    summary TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    finished_at TEXT
+  );
+
+  CREATE INDEX idx_batch_runs_book ON batch_runs(book_id, status);
+  `,
 ];

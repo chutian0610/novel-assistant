@@ -3,7 +3,7 @@ import { FakeLLM } from '../src/llm/fake';
 import type { ChatResult } from '../src/llm/types';
 import { RadarParseError, parseRadar } from '../src/radar/analyze';
 import type { RadarResponse } from '../src/radar/store';
-import { configureRoute, createTestApp, seedBook, seedChapterOutline, seedVolume, type TestEnv } from './helpers';
+import { configureRoute, createTestApp, generateAndWait, seedBook, seedChapterOutline, seedVolume, type TestEnv } from './helpers';
 import { PASS_TEXT, draftResult, semanticResult } from './text-fixtures';
 
 /** FakeLLM 的 analyze 脚本回包（任意 JSON 序列化为 content） */
@@ -25,7 +25,8 @@ const THRILL_PAYLOAD = {
 const EMPTY_PAYLOAD = { thrills: [], hook: { rating: 'weak', quote: '', reason: '平淡收尾' } };
 
 /** 落稿前 N 章（章纲先批准；draft/verify/analyze 路由由 FakeLLM 脚本应答） */
-async function commitChapters(request: TestEnv['request'], bookId: number, volumeId: number, count: number) {
+async function commitChapters(env: TestEnv, bookId: number, volumeId: number, count: number) {
+  const { request } = env;
   for (let idx = 1; idx <= count; idx++) {
     const outline = await seedChapterOutline(request, bookId, volumeId, { title: `第${idx}章 测试` });
     await request.post(`/api/books/${bookId}/outlines/chapters/${outline.id}/status`, { status: 'approved' });
@@ -34,7 +35,7 @@ async function commitChapters(request: TestEnv['request'], bookId: number, volum
     await configureRoute(request, task);
   }
   for (let idx = 1; idx <= count; idx++) {
-    const res = await request.post(`/api/books/${bookId}/chapters/${idx}/generate`, {});
+    const res = await generateAndWait(env, bookId, idx);
     if (res.status !== 200) throw new Error(`生成第 ${idx} 章失败：${res.status} ${JSON.stringify(res.body)}`);
   }
 }
@@ -78,10 +79,11 @@ describe('parseRadar 解析（纯函数）', () => {
 describe('T18 爽点雷达：落稿自动回灌', () => {
   it('generate 后自动评测：标注落库、span 定位、编造 quote 丢弃', async () => {
     const llm = new FakeLLM({ respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]), analyze: analyzeResult(THRILL_PAYLOAD) } });
-    const { request } = createTestApp(llm);
+    const env = createTestApp(llm);
+    const { request } = env;
     const book = await seedBook(request);
     const volume = await seedVolume(request, book.id);
-    await commitChapters(request, book.id, volume.id, 1);
+    await commitChapters(env, book.id, volume.id, 1);
 
     const radar = await radarOf(request, book.id);
     expect(radar.warning).toBeNull();
@@ -100,7 +102,8 @@ describe('T18 爽点雷达：落稿自动回灌', () => {
 
   it('analyze 失败不阻塞提交：章节照常落稿，radar_error 落盘，手动重灌恢复', async () => {
     const llm = new FakeLLM({ respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]), analyze: new Error('评测宕机') } });
-    const { request } = createTestApp(llm);
+    const env = createTestApp(llm);
+    const { request } = env;
     const book = await seedBook(request);
     const volume = await seedVolume(request, book.id);
     // 手动走一遍生成流以捕获 generate 响应中的 run
@@ -108,7 +111,7 @@ describe('T18 爽点雷达：落稿自动回灌', () => {
     await request.post(`/api/books/${book.id}/outlines/chapters/${outline.id}/status`, { status: 'approved' });
     for (const task of ['draft', 'verify', 'analyze'] as const) await configureRoute(request, task);
 
-    const genRes = await request.post(`/api/books/${book.id}/chapters/1/generate`, {});
+    const genRes = await generateAndWait(env, book.id, 1);
     expect(genRes.status).toBe(200); // 评测失败不阻塞提交
     expect(genRes.body.chapter).toMatchObject({ idx: 1 });
     expect(genRes.body.run.radarError).toContain('爽点回灌失败：评测宕机');
@@ -128,10 +131,11 @@ describe('T18 爽点雷达：落稿自动回灌', () => {
 
   it('手动重灌幂等：重复评测整章替换，不产生重复标注', async () => {
     const llm = new FakeLLM({ respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]), analyze: analyzeResult(THRILL_PAYLOAD) } });
-    const { request } = createTestApp(llm);
+    const env = createTestApp(llm);
+    const { request } = env;
     const book = await seedBook(request);
     const volume = await seedVolume(request, book.id);
-    await commitChapters(request, book.id, volume.id, 1);
+    await commitChapters(env, book.id, volume.id, 1);
 
     await request.post(`/api/books/${book.id}/chapters/1/radar`, {});
     await request.post(`/api/books/${book.id}/chapters/1/radar`, {});
@@ -153,10 +157,11 @@ describe('T18 爽点雷达：落稿自动回灌', () => {
 describe('T18 爽点雷达：连续压抑预警', () => {
   it('连续 N 章无爽点触发预警；窗口可配；有爽点的章打断压抑链', async () => {
     const llm = new FakeLLM({ respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]), analyze: analyzeResult(EMPTY_PAYLOAD) } });
-    const { request } = createTestApp(llm);
+    const env = createTestApp(llm);
+    const { request } = env;
     const book = await seedBook(request);
     const volume = await seedVolume(request, book.id);
-    await commitChapters(request, book.id, volume.id, 3);
+    await commitChapters(env, book.id, volume.id, 3);
 
     // 三连零爽点，默认窗口 3 → 预警
     const warned = await radarOf(request, book.id);
