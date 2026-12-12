@@ -276,66 +276,6 @@ onMounted(load);
     <div v-if="loading" class="panel muted">加载中……</div>
     <div v-else-if="loadError" class="panel error-text">{{ loadError }}</div>
     <template v-else>
-      <!-- 单章生成入口 -->
-      <section class="panel">
-        <div class="panel-head">
-          <h2>生成新章</h2>
-          <div>
-            <RouterLink :to="`/books/${bookId}/batch`" class="btn btn-ghost small">跑批仪表盘</RouterLink>
-            <RouterLink :to="`/books/${bookId}/packing`" class="btn btn-ghost small">注入视图预览</RouterLink>
-          </div>
-        </div>
-        <div class="writing-generate">
-          <select v-model.number="newChapterIdx" class="input select-input" :disabled="generatableChapters.length === 0">
-            <option v-if="generatableChapters.length === 0" :value="null">没有可生成的章（需先批准章纲）</option>
-            <option v-for="option in generatableChapters" :key="option.value" :value="option.value">{{ option.label }}</option>
-          </select>
-          <button
-            class="btn btn-primary"
-            type="button"
-            :disabled="generatableChapters.length === 0 || generating || batchRunning || newChapterIdx === null"
-            @click="generate"
-          >
-            {{ generating && batchRun ? `正在生成 · ${progressText(batchRun)}……` : `生成第 ${newChapterIdx ?? '-'} 章` }}
-          </button>
-          <span class="muted small">单章走五阶段管线（多次模型调用，通常 1-3 分钟）；页面关闭后生成后台继续。</span>
-          <RouterLink :to="`/books/${bookId}/suspensions`" class="btn btn-ghost small">挂起队列</RouterLink>
-          <RouterLink :to="`/books/${bookId}/metrics`" class="btn btn-ghost small">检测报告</RouterLink>
-        </div>
-        <p v-if="generatableChapters.length === 0" class="empty muted">
-          没有已批准的章纲。先到两级大纲页规划并批准章纲，再回来生成。
-        </p>
-        <p v-if="generateError" class="error-text">{{ generateError }}</p>
-      <p v-if="batchRunning" class="panel batch-notice">
-        连跑进行中：{{ batchRun ? progressText(batchRun) : '' }}……
-        <RouterLink :to="`/books/${bookId}/batch`" class="btn btn-ghost small">到跑批仪表盘查看 →</RouterLink>
-      </p>
-      </section>
-
-      <!-- 章节列表 -->
-      <section class="panel">
-        <div class="panel-head">
-          <h2>章节（{{ chapters.length }}）</h2>
-        </div>
-        <div v-if="chapters.length === 0" class="empty muted">还没有生成过章节。</div>
-        <div v-else class="writing-list">
-          <button
-            v-for="item in chapters"
-            :key="item.idx"
-            type="button"
-            class="writing-row"
-            :class="{ 'writing-row-active': item.idx === selectedIdx }"
-            @click="openChapter(item.idx)"
-          >
-            <span class="writing-row-title">第{{ item.idx }}章 {{ item.title }}</span>
-            <span class="muted small">{{ item.charCount }} 字 · {{ formatTime(item.updatedAt) }}</span>
-            <span v-if="item.run" class="chip chip-static" :class="{ 'writing-chip-failed': item.run.status === 'failed' }">
-              {{ PIPELINE_STATUS_LABELS[item.run.status] }} · {{ PIPELINE_STAGE_LABELS[item.run.stage] }}
-            </span>
-          </button>
-        </div>
-      </section>
-
       <template v-if="detail">
         <!-- 正文阅读 / 编辑 -->
         <section class="panel">
@@ -436,6 +376,67 @@ onMounted(load);
           </div>
         </section>
       </template>
+
+      <!-- 单章生成入口 -->
+      <section class="panel">
+        <div class="panel-head">
+          <h2>生成新章</h2>
+          <div class="panel-head-actions">
+            <RouterLink :to="`/books/${bookId}/batch`" class="btn btn-ghost small">跑批仪表盘</RouterLink>
+            <RouterLink :to="`/books/${bookId}/packing`" class="btn btn-ghost small">注入视图预览</RouterLink>
+          </div>
+        </div>
+        <div class="writing-generate">
+          <select v-model.number="newChapterIdx" class="input select-input" :disabled="generatableChapters.length === 0">
+            <option v-if="generatableChapters.length === 0" :value="null">没有可生成的章（需先批准章纲）</option>
+            <option v-for="option in generatableChapters" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
+          <button
+            class="btn btn-primary"
+            type="button"
+            :disabled="generatableChapters.length === 0 || generating || batchRunning || newChapterIdx === null"
+            @click="generate"
+          >
+            {{ generating && batchRun ? `正在生成 · ${progressText(batchRun)}……` : `生成第 ${newChapterIdx ?? '-'} 章` }}
+          </button>
+          <span class="muted small">单章走五阶段管线（多次模型调用，通常 1-3 分钟）；页面关闭后生成后台继续。</span>
+          <RouterLink :to="`/books/${bookId}/suspensions`" class="btn btn-ghost small">挂起队列</RouterLink>
+          <RouterLink :to="`/books/${bookId}/metrics`" class="btn btn-ghost small">检测报告</RouterLink>
+        </div>
+        <p v-if="generatableChapters.length === 0" class="empty muted">
+          没有已批准的章纲。先到两级大纲页规划并批准章纲，再回来生成。
+        </p>
+        <p v-if="generateError" class="error-text">{{ generateError }}</p>
+      <p v-if="batchRunning" class="panel batch-notice">
+        连跑进行中：{{ batchRun ? progressText(batchRun) : '' }}……
+        <RouterLink :to="`/books/${bookId}/batch`" class="btn btn-ghost small">到跑批仪表盘查看 →</RouterLink>
+      </p>
+      </section>
+
+      <!-- 章节列表 -->
+      <section class="panel">
+        <div class="panel-head">
+          <h2>章节（{{ chapters.length }}）</h2>
+        </div>
+        <div v-if="chapters.length === 0" class="empty muted">还没有生成过章节。</div>
+        <div v-else class="writing-list">
+          <button
+            v-for="item in chapters"
+            :key="item.idx"
+            type="button"
+            class="writing-row"
+            :class="{ 'writing-row-active': item.idx === selectedIdx }"
+            @click="openChapter(item.idx)"
+          >
+            <span class="writing-row-title">第{{ item.idx }}章 {{ item.title }}</span>
+            <span class="muted small">{{ item.charCount }} 字 · {{ formatTime(item.updatedAt) }}</span>
+            <span v-if="item.run" class="chip chip-static" :class="{ 'writing-chip-failed': item.run.status === 'failed' }">
+              {{ PIPELINE_STATUS_LABELS[item.run.status] }} · {{ PIPELINE_STAGE_LABELS[item.run.stage] }}
+            </span>
+          </button>
+        </div>
+      </section>
+
     </template>
 
     <!-- D2 丢稿守卫（#68）：dirty 时切章/离开的确认模态 -->

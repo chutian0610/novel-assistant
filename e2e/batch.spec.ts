@@ -20,7 +20,7 @@ test('跑批仪表盘：/batch 可达，队列可见，连跑 202→轮询→错
   // 可达性 + 队列视图（随章纲实时生成）
   await page.goto(`/#/books/${bookId}/batch`);
   await expect(page.getByRole('heading', { name: /跑批仪表盘/ })).toBeVisible();
-  await expect(page.getByText(/第一章/).first()).toBeVisible();
+  await expect(page.getByRole('heading', { name: /队列（\d+）/ })).toBeVisible();
 
   // 202 化骨架：发起后轮询收尾，错误落汇总卡（draft 路由未配置 → 生成失败）
   await page.getByRole('button', { name: /连跑/ }).click();

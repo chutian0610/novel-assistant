@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
-import { useBatchRun } from '../composables/useBatchRun';
+import { isTaskActive, useBatchRun } from '../composables/useBatchRun';
 import type { Book, PipelineSettings, QueueItem, QueueResponse } from '../types';
 import { BATCH_STOP_REASON_LABELS, INTERVENTION_MODE_LABELS, PIPELINE_STATUS_LABELS, PIPELINE_STAGE_LABELS } from '../types';
 
@@ -25,6 +25,17 @@ async function refreshQueue() {
 
 const { batchRun, batchRunning, generating, progressText, startPolling, pollOnce, resume } = useBatchRun(bookId, async () => {
   await refreshQueue().catch(() => {});
+});
+
+/** 继跑提示：上次连跑自然停（上限/挂起/人工停）且有剩余章 → 按钮呈现续跑语义 */
+const resumeHint = computed(() => {
+  const run = batchRun.value;
+  const summary = run?.scope === 'batch' ? run.summary : null;
+  if (!run || isTaskActive(run) || !summary) return null;
+  if (['limit', 'suspended', 'stopped'].includes(summary.stopped.reason) && summary.nextIdx !== null) {
+    return `继续连跑（从第 ${summary.nextIdx} 章起）`;
+  }
+  return null;
 });
 
 /** 队列项展示状态：未开始 / 阶段·状态 / 已完成 */
@@ -129,7 +140,7 @@ onMounted(load);
             :disabled="batchRunning || generating || (pipelineSettings !== null && pipelineSettings.mode !== 'auto')"
             @click="runBatch"
           >
-            {{ batchRunning && batchRun ? `连跑中 · ${progressText(batchRun)}……` : `连跑至多 ${pipelineSettings?.autoRunLimit ?? 5} 章` }}
+            {{ batchRunning && batchRun ? `连跑中 · ${progressText(batchRun)}……` : resumeHint ?? `连跑至多 ${pipelineSettings?.autoRunLimit ?? 5} 章` }}
           </button>
           <button
             v-if="batchRunning"

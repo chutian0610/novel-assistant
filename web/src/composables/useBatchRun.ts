@@ -3,12 +3,13 @@ import { api } from '../api';
 import type { BatchRunResponse, BatchRunStatus } from '../types';
 import { PIPELINE_STAGE_LABELS } from '../types';
 
+/** 活跃判定：running/stopping（BatchPage 续跑提示与单测共用） */
 export function isTaskActive(run: BatchRunStatus | null): boolean {
   return run !== null && (run.status === 'running' || run.status === 'stopping');
 }
 
 /** 进度文案「第 X 章 · draft（2/5）」；任务无当前章时退回准备中文案 */
-export function progressText(run: BatchRunStatus): string {
+function progressText(run: BatchRunStatus): string {
   const stageOrdinal: Record<string, number> = { prepare: 1, draft: 2, verify: 3, fix: 4, commit: 5, done: 5 };
   if (run.current && run.current.idx !== null) {
     return `第 ${run.current.idx} 章 · ${PIPELINE_STAGE_LABELS[run.current.stage]}（${stageOrdinal[run.current.stage]}/5）`;
@@ -55,7 +56,7 @@ export function useBatchRun(bookId: Ref<number>, onSettled?: (run: BatchRunStatu
 
   function startPolling() {
     stopPolling();
-    pollTimer = window.setInterval(pollOnce, 2000);
+    pollTimer = setInterval(pollOnce, 2000);
     void pollOnce();
   }
 

@@ -1336,3 +1336,10 @@ h3 {
   content: '– ';
   color: var(--muted);
 }
+
+/* panel-head 内多动作组（对齐 outline-actions 惯例） */
+.panel-head-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
