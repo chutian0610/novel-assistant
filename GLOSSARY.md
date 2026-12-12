@@ -5,7 +5,7 @@
 ## Language
 
 **开发库**：
-`npm run dev` / `npm start` 的默认 SQLite 库（`data/novel-assistant.sqlite`）——干净起点（演示/截图/排障基准），日常不装真实数据。
+`npm run dev` / `npm start` 的默认 SQLite 库（`data/dev.sqlite`）——干净起点（演示/截图/排障基准），日常不装真实数据。
 _Avoid_: 主库、生产库
 
 **隔离实例**：
@@ -13,7 +13,7 @@ _Avoid_: 主库、生产库
 _Avoid_: 本地环境、测试环境、联调环境
 
 **隔离库**：
-**隔离实例**使用的持久 SQLite 库（`data/test-e2e.sqlite`），装真实数据（真书、真拆书、真实验产物）。
+**隔离实例**使用的持久 SQLite 库（`data/local.sqlite`），装真实数据（真书、真拆书、真实验产物）。
 _Avoid_: 测试库
 
 **临时库**：
@@ -21,5 +21,5 @@ _Avoid_: 测试库
 _Avoid_: mock 库、内存库
 
 **e2e 库**：
-Playwright 冒烟（`npm run test:e2e`）使用的持久 SQLite 库（`data/e2e-playwright.sqlite`）——每轮清空重建，用例经 API 自建数据、互不依赖。
+Playwright 冒烟（`npm run test:e2e`）使用的持久 SQLite 库（`data/e2e.sqlite`）——每轮清空重建，用例经 API 自建数据、互不依赖。
 _Avoid_: 冒烟库、UI 库
