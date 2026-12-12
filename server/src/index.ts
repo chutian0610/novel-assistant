@@ -7,7 +7,7 @@ import { createRoutedProvider } from './llm/routed';
 
 // 相对路径均以仓库根为工作目录（npm scripts 已保证）
 const port = Number(process.env.PORT ?? 8788);
-const dbPath = process.env.DB_PATH ?? 'data/novel-assistant.sqlite';
+const dbPath = process.env.DB_PATH ?? 'data/dev.sqlite';
 const webDist = process.env.WEB_DIST ?? 'web/dist';
 
 const db = openDatabase(dbPath);

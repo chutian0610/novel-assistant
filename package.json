@@ -11,15 +11,16 @@
     "dev": "concurrently -n server,web -c blue,green \"npm:dev:server\" \"npm:dev:web\"",
     "dev:server": "tsx watch server/src/index.ts",
     "dev:web": "vite",
-    "dev:isolated": "concurrently -n server,web -c blue,green \"DB_PATH=data/test-e2e.sqlite PORT=8801 tsx watch server/src/index.ts\" \"BACKEND_ORIGIN=http://localhost:8801 vite --port 5175 --strictPort\"",
+    "dev:isolated": "concurrently -n server,web -c blue,green \"DB_PATH=data/local.sqlite PORT=8801 tsx watch server/src/index.ts\" \"BACKEND_ORIGIN=http://localhost:8801 vite --port 5175 --strictPort\"",
     "build": "vite build",
     "start": "npm run build && tsx server/src/index.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.server.json && vue-tsc -p web/tsconfig.json",
     "test:e2e": "playwright test",
-    "e2e:server": "rm -f data/e2e-playwright.sqlite data/e2e-playwright.sqlite-wal data/e2e-playwright.sqlite-shm && tsx server/src/index.ts",
-    "db:snapshot": "tsx server/src/db/schema-snapshot.ts"
+    "e2e:server": "rm -f data/e2e.sqlite data/e2e.sqlite-wal data/e2e.sqlite-shm && tsx server/src/index.ts",
+    "db:snapshot": "tsx server/src/db/schema-snapshot.ts",
+    "db:reset": "tsx server/src/db/reset-cli.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.9",
