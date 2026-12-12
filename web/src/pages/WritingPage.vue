@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { RouterLink, useRoute } from 'vue-router';
+import { RouterLink, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
+import { useDirtyGuard } from '../composables/useDirtyGuard';
 import type {
   BatchResult,
   Book,
@@ -112,6 +113,9 @@ const newChapterIdx = ref<number | null>(null);
 const detailRun = computed(() => detail.value?.run ?? null);
 const editorDirty = computed(() => detail.value !== null && editorContent.value !== detail.value.chapter.content);
 
+// D2 丢稿守卫（#68）：切章/echo 点击/路由离开三入口共用，dirty 时弹确认
+const { visible: dirtyModalVisible, confirmLeave, settle: settleDirtyGuard } = useDirtyGuard(() => editorDirty.value);
+
 function formatTime(raw: string): string {
   return raw.replace('T', ' ').slice(0, 16);
 }
@@ -162,6 +166,8 @@ async function runBatch() {
 }
 
 async function select(idx: number) {
+  // 章节列表、echo 点击、批量结束后定位都走这里；dirty 时先过守卫
+  if (!(await confirmLeave())) return;
   actionError.value = null;
   try {
     detail.value = await api.get<ChapterDetail>(`/api/books/${bookId.value}/chapters/${idx}`);
@@ -284,7 +290,12 @@ async function load() {
   }
 }
 
-// 同组件路由复用（/books/1/writing → /books/2/writing）时重载
+// 同组件路由复用（/books/1/writing → /books/2/writing）时重载；离开/换书先过 dirty 守卫
+async function guardRoute() {
+  return confirmLeave();
+}
+onBeforeRouteLeave(guardRoute);
+onBeforeRouteUpdate(guardRoute);
 watch(bookId, load);
 onMounted(load);
 </script>
@@ -396,7 +407,7 @@ onMounted(load);
         <section class="panel">
           <div class="panel-head">
             <h2>第{{ detail.chapter.idx }}章 {{ detail.chapter.title }}</h2>
-            <span class="muted small">{{ detail.chapter.charCount }} 字 · 更新于 {{ formatTime(detail.chapter.updatedAt) }}</span>
+            <span class="muted small">{{ editorContent.length }} 字<template v-if="editorDirty">（已保存 {{ detail.chapter.charCount }} 字）</template> · 更新于 {{ formatTime(detail.chapter.updatedAt) }}</span>
           </div>
           <p v-if="detailRun && detailRun.status === 'suspended'" class="error-text">
             本章已挂起（fix 重写轮次用尽或语义核查发现事实矛盾），需到
@@ -473,5 +484,20 @@ onMounted(load);
         </section>
       </template>
     </template>
+
+    <!-- D2 丢稿守卫（#68）：dirty 时切章/离开的确认模态 -->
+    <div v-if="dirtyModalVisible" class="modal-overlay" @click.self="settleDirtyGuard(false)">
+      <div class="modal-panel">
+        <div class="panel-head">
+          <h3>未保存的修改</h3>
+          <button class="btn btn-ghost" type="button" @click="settleDirtyGuard(false)">关闭</button>
+        </div>
+        <p>当前章有未保存修改，离开将丢失。仍要离开吗？</p>
+        <div class="modal-actions">
+          <button class="btn" type="button" @click="settleDirtyGuard(false)">留在编辑器</button>
+          <button class="btn btn-danger-ghost" type="button" @click="settleDirtyGuard(true)">放弃修改并离开</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
