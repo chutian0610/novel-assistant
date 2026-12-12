@@ -33,6 +33,7 @@ interface RouteRow {
   task: string;
   provider_id: number | null;
   model: string;
+  effort: string | null;
   enabled: number;
   updated_at: string;
   provider_name: string | null;
@@ -41,7 +42,7 @@ interface RouteRow {
 
 /** 路由 + 供应商联查（GET 列表与单行共用），列表顺序在 JS 侧按 TASK_TYPES 排 */
 const ROUTE_WITH_PROVIDER_SELECT = `
-  SELECT r.task, r.provider_id, r.model, r.enabled, r.updated_at,
+  SELECT r.task, r.provider_id, r.model, r.effort, r.enabled, r.updated_at,
          p.name AS provider_name, p.model AS provider_model
   FROM llm_task_routes r
   LEFT JOIN llm_providers p ON p.id = r.provider_id`;
@@ -68,6 +69,8 @@ const routePutSchema = z
   .object({
     providerId: z.number().int().nullable().optional(),
     model: z.string().max(200, '模型名过长').optional(),
+    // 思考力度覆写（#65）：null=未配置（回退环境变量任务默认）
+    effort: z.enum(['low', 'medium', 'high']).nullable().optional(),
     enabled: z.boolean().optional(),
   })
   .refine((body) => Object.keys(body).length > 0, '至少提供一个要更新的字段');
@@ -144,12 +147,13 @@ export function settingsRoutes(deps: { db: DB; llm: LLMProvider }) {
 
     db.prepare(
       `UPDATE llm_task_routes
-       SET provider_id = ?, model = ?, enabled = ?,
+       SET provider_id = ?, model = ?, effort = ?, enabled = ?,
            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
        WHERE task = ?`
     ).run(
       body.providerId !== undefined ? body.providerId : current.provider_id,
       body.model !== undefined ? body.model : current.model,
+      body.effort !== undefined ? body.effort : current.effort,
       (body.enabled !== undefined ? body.enabled : current.enabled === 1) ? 1 : 0,
       task
     );
@@ -302,7 +306,7 @@ function getProviderRow(db: DB, id: number): ProviderRow {
 
 function getRouteRowPlain(db: DB, task: TaskType) {
   const row = db.prepare('SELECT * FROM llm_task_routes WHERE task = ?').get(task) as
-    | { task: string; provider_id: number | null; model: string; enabled: number; updated_at: string }
+    | { task: string; provider_id: number | null; model: string; effort: string | null; enabled: number; updated_at: string }
     | undefined;
   if (!row) throw new HttpError(404, `任务路由 ${task} 不存在`);
   return row;
@@ -333,6 +337,7 @@ function toRouteJson(row: RouteRow) {
     providerId: row.provider_id,
     providerName: row.provider_name,
     model: row.model,
+    effort: (row.effort as 'low' | 'medium' | 'high' | null) ?? null,
     enabled: row.enabled === 1,
     effectiveModel: row.provider_id === null ? null : row.model || row.provider_model,
     updatedAt: row.updated_at,

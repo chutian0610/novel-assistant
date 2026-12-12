@@ -52,3 +52,52 @@ describe('结构化任务注入 reasoning_effort（V4 effort 接入）', () => {
   });
 
 });
+
+describe('路由行 effort 覆写（#65 设置页调整思考力度）', () => {
+  beforeEach(() => {
+    chatCompletion.mockReset();
+    chatCompletion.mockResolvedValue({ content: '{}', model: 'm' });
+  });
+
+  it.each(['extract', 'verify', 'analyze'] as const)('%s：路由覆写优先于环境变量默认', async (task) => {
+    const { db, provider } = setup();
+    db.prepare('UPDATE llm_task_routes SET effort = ? WHERE task = ?').run('high', task);
+    await provider.complete(task, { messages: [{ role: 'user', content: 'x' }] });
+    const passed = chatCompletion.mock.calls[0][1] as ChatRequest;
+    expect(passed.reasoningEffort).toBe('high');
+    void db;
+  });
+
+  it('创意任务 draft/outline 配置后同样注入', async () => {
+    const { db, provider } = setup();
+    for (const [task, effort] of [['draft', 'low'], ['outline', 'medium']] as const) {
+      chatCompletion.mockClear();
+      db.prepare('UPDATE llm_task_routes SET effort = ? WHERE task = ?').run(effort, task);
+      await provider.complete(task, { messages: [{ role: 'user', content: 'x' }] });
+      const passed = chatCompletion.mock.calls[0][1] as ChatRequest;
+      expect(passed.reasoningEffort).toBe(effort);
+    }
+    void db;
+  });
+
+  it('路由 effort 置 null 回退环境变量任务默认', async () => {
+    const { db, provider } = setup();
+    db.prepare('UPDATE llm_task_routes SET effort = ? WHERE task = ?').run('high', 'extract');
+    db.prepare('UPDATE llm_task_routes SET effort = NULL WHERE task = ?').run('extract');
+    await provider.complete('extract', { messages: [{ role: 'user', content: 'x' }] });
+    const passed = chatCompletion.mock.calls[0][1] as ChatRequest;
+    expect(passed.reasoningEffort).toBe('low');
+    void db;
+  });
+
+  it('路由 effort 置 null 的创意任务仍不注入', async () => {
+    const { db, provider } = setup();
+    db.prepare('UPDATE llm_task_routes SET effort = ? WHERE task = ?').run('high', 'draft');
+    db.prepare('UPDATE llm_task_routes SET effort = NULL WHERE task = ?').run('draft');
+    await provider.complete('draft', { messages: [{ role: 'user', content: 'x' }] });
+    const passed = chatCompletion.mock.calls[0][1] as ChatRequest;
+    expect(passed.reasoningEffort).toBeUndefined();
+    void db;
+  });
+
+});

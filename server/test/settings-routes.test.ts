@@ -80,3 +80,25 @@ it('不同任务可路由到不同供应商（多供应商场景）', async () =
   expect(byTask.get('verify')).toMatchObject({ providerId: lite.id, effectiveModel: 'lite-y' });
   expect(byTask.get('draft')?.providerId).toBeNull();
 });
+
+it('effort 可保存、清除，且非法值被拒绝（#65）', async () => {
+  const env = createTestApp();
+
+  const res = await env.request.put('/api/settings/routes/extract', { effort: 'high' });
+  expect(res.status).toBe(200);
+  expect(res.body).toMatchObject({ task: 'extract', effort: 'high' });
+
+  // 部分更新：只传 effort 不动供应商等其他字段
+  const routes = (await (await env.request.get('/api/settings/routes')).body) as { task: string; effort: string | null }[];
+  expect(routes.find((r) => r.task === 'extract')?.effort).toBe('high');
+  expect(routes.find((r) => r.task === 'draft')?.effort).toBeNull();
+
+  // 清除（null=回退环境变量默认）
+  await env.request.put('/api/settings/routes/extract', { effort: null });
+  const after = (await (await env.request.get('/api/settings/routes')).body) as { task: string; effort: string | null }[];
+  expect(after.find((r) => r.task === 'extract')?.effort).toBeNull();
+
+  // CHECK 约束外的值
+  const bad = await env.request.put('/api/settings/routes/extract', { effort: 'ultra' });
+  expect(bad.status).toBe(400);
+});

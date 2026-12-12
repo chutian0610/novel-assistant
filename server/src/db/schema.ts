@@ -550,4 +550,11 @@ export const MIGRATIONS: readonly string[] = [
   INSERT OR IGNORE INTO pipeline_configs (key, value) VALUES
     ('similarity_exclude_window', '5'), ('similarity_threshold', '0.85'), ('similarity_top_k', '20');
   `,
+
+  // v19：任务路由支持思考力度覆写（#65）——effort 可空：NULL=未配置，回退 LLM_STRUCTURED_EFFORT
+  // 环境变量默认（结构化任务 low、创意任务网关默认）；页面按任务粒度覆写后运行时即时生效。
+  // 只加可空列，无需表重建。
+  `
+  ALTER TABLE llm_task_routes ADD COLUMN effort TEXT CHECK (effort IN ('low', 'medium', 'high'));
+  `,
 ];

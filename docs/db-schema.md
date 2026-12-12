@@ -207,8 +207,9 @@
 | model | TEXT | ✓ | '' |  |
 | enabled | INTEGER | ✓ | 1 |  |
 | updated_at | TEXT | ✓ | strftime('%Y-%m-%dT%H:%M:%fZ', 'now') |  |
+| effort | TEXT |  |  |  |
 
-**CHECK 枚举**：`task IN ('outline', 'draft', 'extract', 'verify', 'embed', 'analyze')`；`enabled IN (0, 1)`
+**CHECK 枚举**：`task IN ('outline', 'draft', 'extract', 'verify', 'embed', 'analyze')`；`enabled IN (0, 1)`；`effort IN ('low', 'medium', 'high')`
 
 ## material_tags
 

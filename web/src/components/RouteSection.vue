@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { reactive, watch } from 'vue';
 import { api, errorMessage } from '../api';
-import { TASK_LABELS, TASK_TYPES, type Provider, type RouteTestResult, type TaskRoute, type TaskType } from '../types';
+import {
+  EFFORT_LABELS,
+  EFFORT_OPTIONS,
+  TASK_LABELS,
+  TASK_TYPES,
+  type Provider,
+  type ReasoningEffort,
+  type RouteTestResult,
+  type TaskRoute,
+  type TaskType,
+} from '../types';
 
 const props = defineProps<{ providers: Provider[]; routes: TaskRoute[] }>();
 const emit = defineEmits<{ changed: [] }>();
@@ -9,6 +19,7 @@ const emit = defineEmits<{ changed: [] }>();
 interface RowDraft {
   providerId: number | null;
   model: string;
+  effort: ReasoningEffort | null;
   enabled: boolean;
 }
 
@@ -29,7 +40,7 @@ watch(
   (routes) => {
     const next = new Map<TaskType, RowDraft>();
     for (const route of routes) {
-      next.set(route.task, { providerId: route.providerId, model: route.model, enabled: route.enabled });
+      next.set(route.task, { providerId: route.providerId, model: route.model, effort: route.effort, enabled: route.enabled });
     }
     for (const [task, server] of next) {
       const local = rows[task]?.draft;
@@ -47,7 +58,7 @@ watch(
 );
 
 function isSame(a: RowDraft, b: RowDraft): boolean {
-  return a.providerId === b.providerId && a.model === b.model && a.enabled === b.enabled;
+  return a.providerId === b.providerId && a.model === b.model && a.effort === b.effort && a.enabled === b.enabled;
 }
 
 async function save(task: TaskType) {
@@ -58,6 +69,8 @@ async function save(task: TaskType) {
     await api.put(`/api/settings/routes/${task}`, {
       providerId: row.draft.providerId,
       model: row.draft.model.trim(),
+      // embed 走 /embeddings，无思考力度概念
+      effort: task === 'embed' ? null : row.draft.effort,
       enabled: row.draft.enabled,
     });
     emit('changed');
@@ -99,7 +112,7 @@ function resultText(task: TaskType): string {
     <div class="panel-head">
       <div>
         <h2>任务路由</h2>
-        <p class="muted">为每类生成任务指定供应商；可覆写模型（留空用供应商默认）。修改后点「保存」。</p>
+        <p class="muted">为每类生成任务指定供应商；可覆写模型（留空用供应商默认）与思考力度（未配置时结构化任务默认低、创意任务走网关默认）。修改后点「保存」，可用「测试连通」验证网关是否支持。</p>
       </div>
     </div>
 
@@ -123,6 +136,18 @@ function resultText(task: TaskType): string {
             type="text"
             placeholder="覆写模型（留空用供应商默认）"
           />
+          <select
+            v-if="task !== 'embed'"
+            v-model="rows[task].draft.effort"
+            class="select route-effort"
+            :aria-label="`任务 ${TASK_LABELS[task]} 的思考力度`"
+            title="思考力度（reasoning_effort）：思考型模型的思考段计入输出预算与耗时；未配置=按任务默认"
+          >
+            <option :value="null">力度：未配置</option>
+            <option v-for="effort in EFFORT_OPTIONS" :key="effort" :value="effort">
+              力度：{{ EFFORT_LABELS[effort] }}（{{ effort }}）
+            </option>
+          </select>
           <label class="checkbox-label"><input v-model="rows[task].draft.enabled" type="checkbox" /> 启用</label>
         </div>
 

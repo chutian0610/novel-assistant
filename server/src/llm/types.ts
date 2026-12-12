@@ -17,8 +17,10 @@ export interface ChatRequest {
   maxTokens?: number;
   /** 思考力度（OpenAI reasoning_effort 风格）：思考型模型的思考段计入输出预算且耗时随其线性膨胀
    * （V4 实验实测：low 档思考 -97%、耗时 -66%）。省略 = 网关默认。仅对支持的网关生效，其余忽略。 */
-  reasoningEffort?: 'low' | 'medium' | 'high';
+  reasoningEffort?: ReasoningEffort;
 }
+
+export type ReasoningEffort = 'low' | 'medium' | 'high';
 
 export interface ChatResult {
   content: string;
@@ -36,13 +38,15 @@ export interface EmbedResult {
   model: string;
 }
 
-/** 解析后的生效配置：供应商三件套 + 路由覆写后的模型 */
+/** 解析后的生效配置：供应商三件套 + 路由覆写后的模型 + 路由覆写的思考力度 */
 export interface ResolvedRoute {
   providerId: number;
   providerName: string;
   baseUrl: string;
   apiKey: string;
   model: string;
+  /** 路由行的思考力度覆写（#65）：null=未配置，由注入方回退任务默认（环境变量） */
+  effort: ReasoningEffort | null;
 }
 
 /**
