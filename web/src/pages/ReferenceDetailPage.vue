@@ -27,6 +27,24 @@ const progressPercent = computed(() =>
     : 0
 );
 
+/** 待抽取章数与预计输入规模（issue #77）：逐章 prompt 输入 ≈ Σ min(章长, 4000 字截断上限)，
+ * 粗估口径对齐 extract.ts 的 EXTRACT_PREVIEW_CHARS 默认值，仅供抽取前知情 */
+const pendingChapterCount = computed(
+  () => reference.value?.chapters.filter((chapter) => chapter.extractStatus === 'pending').length ?? 0
+);
+const pendingInputChars = computed(() =>
+  reference.value
+    ? reference.value.chapters
+        .filter((chapter) => chapter.extractStatus === 'pending')
+        .reduce((sum, chapter) => sum + Math.min(chapter.charCount, 4000), 0)
+    : 0
+);
+
+function formatChars(chars: number): string {
+  if (chars >= 10_000) return `${(chars / 10_000).toFixed(1)} 万`;
+  return `${Math.max(1, Math.round(chars / 1000))} 千`;
+}
+
 /** 加载参考书 + 全部状态的抽取队列（pending 与已处理分开存放） */
 async function loadQueue() {
   const id = referenceId.value;
@@ -159,6 +177,10 @@ onMounted(load);
         <div class="progress-track">
           <div class="progress-fill" :style="{ width: `${progressPercent}%` }"></div>
         </div>
+        <p class="muted small">逐批并发抽取；超长章节自动截取前 4000 字进 prompt（素材集中前段是网文惯例）。</p>
+        <p v-if="pendingChapterCount > 0" class="muted small">
+          待抽取 {{ pendingChapterCount }} 章，预计输入约 {{ formatChars(pendingInputChars) }}字。
+        </p>
         <p v-if="extractMessage" class="ok-text small">{{ extractMessage }}</p>
         <p v-if="actionError" class="error-text">{{ actionError }}</p>
         <div class="chapter-list">
@@ -182,7 +204,7 @@ onMounted(load);
               class="btn"
               type="button"
               :disabled="skeletonBusy"
-              
+              title="全书均匀采样（最多 60 章）提炼结构骨架——超长书后半部分不丢失"
               @click="extractSkeleton"
             >
               {{ skeletonBusy ? '提取中……' : '提取全书骨骼' }}
