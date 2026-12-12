@@ -18,7 +18,8 @@ web/src/
   components/     # 可复用编辑器与卡片
   types.ts        # 后端类型的镜像副本（见「同步纪律」）
   materialSchema.ts
-test/             # server/test：supertest + 真实 SQLite 临时库
+test/             # server/test：supertest + 真实 SQLite 临时库（单测，vitest）
+e2e/              # Playwright 浏览器交互冒烟（独立环境，见「测试范式」）
 docs/             # 本文档体系（见 README「文档」一节）
 data/             # 运行时 SQLite 数据（gitignore，不入仓库）
 ```
@@ -38,6 +39,16 @@ spec 规定，四条（`server/test/helpers.ts` 头注原文）：
 2. **从 HTTP API 打进**（supertest），不直接调 store 函数；
 3. **真实 SQLite 临时库**（`mkdtemp` 建临时目录，afterEach 清理）；
 4. **除此之外不 mock 任何东西**。
+
+单测文件放 `server/test/<域>.test.ts`；`helpers.ts` 与 `text-fixtures.ts` 是支撑夹具，不是测试（vitest 只收纳 `**/*.test.ts`）。
+
+### e2e（Playwright）
+
+与单测分工：单测验证服务端行为（HTTP 层往下），e2e 只做**浏览器交互冒烟**——纯 UI 状态迁移/表单 CRUD，不依赖真实 LLM，涉及生成的按钮只断言「未配置」提示。
+
+- 用例：`e2e/<主题>.spec.ts`（如 `outline.spec.ts`、`providers.spec.ts`）；`helpers.ts` 提供 API 预置（建书/删书），Playwright 配置在根目录 `playwright.config.ts`。
+- 跑法：`npm run test:e2e`——自带隔离环境（后端 `:8811` + 前端 `:5176` + 库 `data/e2e.sqlite`，见「环境与启动」），不需要先手动起 dev。
+- 独立端口意味着改前端交互时跑 e2e 不会和正在跑的 dev/隔离实例互相干扰。
 
 ### 起手写法
 
