@@ -24,6 +24,7 @@ interface ProviderRow {
   base_url: string;
   api_key: string;
   model: string;
+  kind: string;
   enabled: number;
   created_at: string;
   updated_at: string;
@@ -47,11 +48,14 @@ const ROUTE_WITH_PROVIDER_SELECT = `
   FROM llm_task_routes r
   LEFT JOIN llm_providers p ON p.id = r.provider_id`;
 
+const providerKindSchema = z.enum(['chat', 'embedding']);
+
 const providerCreateSchema = z.object({
   name: z.string().trim().min(1, '名称不能为空').max(100, '名称过长'),
   baseUrl: z.string().trim().refine(isHttpUrl, 'Base URL 必须是 http(s) 地址'),
   apiKey: z.string().max(500, 'API Key 过长').default(''),
   model: z.string().trim().min(1, '模型不能为空').max(200, '模型名过长'),
+  kind: providerKindSchema.default('chat'),
   enabled: z.boolean().default(true),
 });
 
@@ -61,6 +65,7 @@ const providerPatchSchema = z
     baseUrl: z.string().trim().refine(isHttpUrl, 'Base URL 必须是 http(s) 地址').optional(),
     apiKey: z.string().max(500, 'API Key 过长').optional(),
     model: z.string().trim().min(1, '模型不能为空').max(200, '模型名过长').optional(),
+    kind: providerKindSchema.optional(),
     enabled: z.boolean().optional(),
   })
   .refine((body) => Object.keys(body).length > 0, '至少提供一个要更新的字段');
@@ -91,8 +96,8 @@ export function settingsRoutes(deps: { db: DB; llm: LLMProvider }) {
     const body = parseBody(providerCreateSchema, await readJson(c));
     assertNameFree(db, body.name);
     const info = db
-      .prepare('INSERT INTO llm_providers (name, base_url, api_key, model, enabled) VALUES (?, ?, ?, ?, ?)')
-      .run(body.name, body.baseUrl, body.apiKey, body.model, body.enabled ? 1 : 0);
+      .prepare('INSERT INTO llm_providers (name, base_url, api_key, model, kind, enabled) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(body.name, body.baseUrl, body.apiKey, body.model, body.kind, body.enabled ? 1 : 0);
     return c.json(toProviderJson(getProviderRow(db, Number(info.lastInsertRowid))), 201);
   });
 
@@ -104,7 +109,7 @@ export function settingsRoutes(deps: { db: DB; llm: LLMProvider }) {
 
     db.prepare(
       `UPDATE llm_providers
-       SET name = ?, base_url = ?, api_key = ?, model = ?, enabled = ?,
+       SET name = ?, base_url = ?, api_key = ?, model = ?, kind = ?, enabled = ?,
            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
        WHERE id = ?`
     ).run(
@@ -112,6 +117,7 @@ export function settingsRoutes(deps: { db: DB; llm: LLMProvider }) {
       body.baseUrl ?? existing.base_url,
       body.apiKey ?? existing.api_key,
       body.model ?? existing.model,
+      body.kind ?? existing.kind,
       (body.enabled ?? existing.enabled === 1) ? 1 : 0,
       id
     );
@@ -140,9 +146,22 @@ export function settingsRoutes(deps: { db: DB; llm: LLMProvider }) {
     const body = parseBody(routePutSchema, await readJson(c));
     const current = getRouteRowPlain(db, task);
 
-    if (body.providerId !== undefined && body.providerId !== null) {
-      const exists = db.prepare('SELECT id FROM llm_providers WHERE id = ?').get(body.providerId);
-      if (!exists) throw new HttpError(400, `供应商 ${body.providerId} 不存在`);
+    // 类型校验对生效指派（含存量组合）执行：请求未带 providerId 时也校验现值，
+    // 存量错配（如 embed 指到 chat 大模型）在任何保存时都会被拦下并给出可读提示（#76）
+    const effectiveProviderId = body.providerId !== undefined ? body.providerId : current.provider_id;
+    if (effectiveProviderId !== null) {
+      const provider = db.prepare('SELECT id, name, kind FROM llm_providers WHERE id = ?').get(effectiveProviderId) as
+        | { id: number; name: string; kind: string }
+        | undefined;
+      if (!provider) throw new HttpError(400, `供应商 ${effectiveProviderId} 不存在`);
+      const requiredKind = task === 'embed' ? 'embedding' : 'chat';
+      if (provider.kind !== requiredKind) {
+        throw new HttpError(
+          400,
+          `任务「${task}」需要${requiredKind === 'embedding' ? '向量化（embedding）' : '对话（chat）'}类型的供应商，` +
+            `供应商「${provider.name}」是${provider.kind === 'embedding' ? '向量化（embedding）' : '对话（chat）'}类型`
+        );
+      }
     }
 
     db.prepare(
@@ -325,6 +344,7 @@ function toProviderJson(row: ProviderRow) {
     baseUrl: row.base_url,
     apiKey: row.api_key,
     model: row.model,
+    kind: row.kind as 'chat' | 'embedding',
     enabled: row.enabled === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

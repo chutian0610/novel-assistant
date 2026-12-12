@@ -4,6 +4,7 @@ import { api, errorMessage } from '../api';
 import {
   EFFORT_LABELS,
   EFFORT_OPTIONS,
+  PROVIDER_KIND_LABELS,
   TASK_LABELS,
   TASK_TYPES,
   type Provider,
@@ -99,6 +100,23 @@ function providerLabel(provider: Provider): string {
   return provider.enabled ? provider.name : `${provider.name}（已停用）`;
 }
 
+/** 按任务类型过滤供应商（#76）：chat 任务只列 chat 供应商，embed 任务只列 embedding 供应商 */
+function providersFor(task: TaskType): Provider[] {
+  const needEmbedding = task === 'embed';
+  return props.providers.filter((p) => (p.kind === 'embedding') === needEmbedding);
+}
+
+/** 存量错配提示：当前指派的供应商类型与任务不符时给出可读警告（保存会被服务端拦截） */
+function kindMismatch(task: TaskType): string | null {
+  const pid = rows[task]?.draft.providerId;
+  if (pid === null || pid === undefined) return null;
+  const provider = props.providers.find((p) => p.id === pid);
+  if (!provider) return null;
+  const need: Provider['kind'] = task === 'embed' ? 'embedding' : 'chat';
+  if (provider.kind === need) return null;
+  return `当前指派的供应商「${provider.name}」是${PROVIDER_KIND_LABELS[provider.kind]}类型，与本任务不匹配，保存将被拒绝`;
+}
+
 function resultText(task: TaskType): string {
   const row = rows[task];
   if (!row?.result) return '';
@@ -126,7 +144,7 @@ function resultText(task: TaskType): string {
         <div class="route-controls">
           <select v-model="rows[task].draft.providerId" class="select" :aria-label="`任务 ${TASK_LABELS[task]} 的供应商`">
             <option :value="null">未配置</option>
-            <option v-for="provider in providers" :key="provider.id" :value="provider.id">
+            <option v-for="provider in providersFor(task)" :key="provider.id" :value="provider.id">
               {{ providerLabel(provider) }}
             </option>
           </select>
@@ -169,6 +187,7 @@ function resultText(task: TaskType): string {
         <div v-if="rows[task].result" class="route-result" :class="rows[task].result.ok ? 'ok-text' : 'error-text'">
           {{ resultText(task) }}
         </div>
+        <div v-if="kindMismatch(task)" class="error-text">{{ kindMismatch(task) }}</div>
         <div v-if="rows[task].error" class="error-text">{{ rows[task].error }}</div>
         <div v-if="rows[task].draft.providerId !== null" class="muted small route-effective">
           生效模型：{{ routes.find((r) => r.task === task)?.effectiveModel ?? '—' }}

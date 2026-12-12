@@ -69,6 +69,7 @@ export interface TestProvider {
   baseUrl: string;
   apiKey: string;
   model: string;
+  kind: 'chat' | 'embedding';
   enabled: boolean;
   createdAt: string;
   updatedAt: string;
@@ -77,13 +78,14 @@ export interface TestProvider {
 /** 通过 API 预置一个供应商 */
 export async function seedProvider(
   request: TestEnv['request'],
-  overrides: Partial<Pick<TestProvider, 'name' | 'baseUrl' | 'apiKey' | 'model' | 'enabled'>> = {}
+  overrides: Partial<Pick<TestProvider, 'name' | 'baseUrl' | 'apiKey' | 'model' | 'kind' | 'enabled'>> = {}
 ): Promise<TestProvider> {
   const res = await request.post('/api/settings/providers', {
     name: '测试供应商',
     baseUrl: 'https://api.example.com/v1',
     apiKey: 'sk-test',
     model: 'test-model',
+    kind: 'chat',
     ...overrides,
   });
   if (res.status !== 201) throw new Error(`预置供应商失败：${res.status} ${JSON.stringify(res.body)}`);
@@ -210,12 +212,12 @@ export async function seedReference(
   return res.body;
 }
 
-/** 给指定任务配置可解析的路由（供应商 + 启用） */
+/** 给指定任务配置可解析的路由（供应商 + 启用）；embed 任务种 embedding 类型供应商（#76 类型校验） */
 export async function configureRoute(
   request: TestEnv['request'],
   task: import('../src/llm/types').TaskType
 ): Promise<void> {
-  const provider = await seedProvider(request, { name: `供应商·${task}` });
+  const provider = await seedProvider(request, { name: `供应商·${task}`, kind: task === 'embed' ? 'embedding' : 'chat' });
   const res = await request.put(`/api/settings/routes/${task}`, {
     providerId: provider.id,
     model: `${task}-model`,

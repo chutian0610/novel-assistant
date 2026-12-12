@@ -102,3 +102,39 @@ it('effort 可保存、清除，且非法值被拒绝（#65）', async () => {
   const bad = await env.request.put('/api/settings/routes/extract', { effort: 'ultra' });
   expect(bad.status).toBe(400);
 });
+
+it('路由保存按供应商类型拦截：chat 任务不收 embedding 供应商，embed 反之（#76）', async () => {
+  const env = createTestApp();
+  const chat = await seedProvider(env.request, { name: '大模型', kind: 'chat' });
+  const embed = await seedProvider(env.request, { name: 'bge-m3', kind: 'embedding' });
+
+  const embedToChat = await env.request.put('/api/settings/routes/embed', { providerId: chat.id });
+  expect(embedToChat.status).toBe(400);
+  expect(embedToChat.body.error).toContain('向量化');
+
+  const chatToEmbed = await env.request.put('/api/settings/routes/draft', { providerId: embed.id });
+  expect(chatToEmbed.status).toBe(400);
+  expect(chatToEmbed.body.error).toContain('对话');
+
+  // 类型匹配的正常保存
+  const okEmbed = await env.request.put('/api/settings/routes/embed', { providerId: embed.id });
+  const okChat = await env.request.put('/api/settings/routes/draft', { providerId: chat.id });
+  expect(okEmbed.status).toBe(200);
+  expect(okChat.status).toBe(200);
+});
+
+it('存量错配组合在任何保存时被拦截（改 effort/model 也会校验现值，#76）', async () => {
+  const env = createTestApp();
+  const chat = await seedProvider(env.request, { name: '大模型', kind: 'chat' });
+  // 绕过 API 直接造存量错配（模拟迁移后仍错配/手动改库的场景）
+  env.db.prepare('UPDATE llm_task_routes SET provider_id = ?, enabled = 1 WHERE task = ?').run(chat.id, 'embed');
+
+  const retarget = await env.request.put('/api/settings/routes/embed', { model: 'bge-m3' });
+  expect(retarget.status).toBe(400);
+  expect(retarget.body.error).toContain('大模型');
+
+  // 重新指派正确类型后解除拦截
+  const embed = await seedProvider(env.request, { name: 'bge-m3', kind: 'embedding' });
+  const fixed = await env.request.put('/api/settings/routes/embed', { providerId: embed.id });
+  expect(fixed.status).toBe(200);
+});

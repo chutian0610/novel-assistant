@@ -195,8 +195,9 @@
 | enabled | INTEGER | ✓ | 1 |  |
 | created_at | TEXT | ✓ | strftime('%Y-%m-%dT%H:%M:%fZ', 'now') |  |
 | updated_at | TEXT | ✓ | strftime('%Y-%m-%dT%H:%M:%fZ', 'now') |  |
+| kind | TEXT | ✓ | 'chat' |  |
 
-**CHECK 枚举**：`enabled IN (0, 1)`
+**CHECK 枚举**：`enabled IN (0, 1)`；`kind IN ('chat', 'embedding')`
 
 ## llm_task_routes
 

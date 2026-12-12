@@ -48,6 +48,29 @@ it('缺少必填字段或 Base URL 非法时返回 400', async () => {
   expect(badUrl.body.error).toContain('Base URL');
 });
 
+it('kind 默认 chat，显式 embedding 落库；非法值 400（#76）', async () => {
+  const env = createTestApp();
+
+  const chat = await seedProvider(env.request, { name: '大模型' });
+  expect(chat.kind).toBe('chat');
+
+  const embed = await seedProvider(env.request, { name: 'bge-m3', model: 'bge-m3', kind: 'embedding' });
+  expect(embed.kind).toBe('embedding');
+  const row = env.db.prepare('SELECT kind FROM llm_providers WHERE id = ?').get(embed.id) as { kind: string };
+  expect(row.kind).toBe('embedding');
+
+  const bad = await env.request.post('/api/settings/providers', { ...VALID, name: '坏类型', kind: 'audio' });
+  expect(bad.status).toBe(400);
+});
+
+it('PATCH 可改 kind（#76）', async () => {
+  const env = createTestApp();
+  const provider = await seedProvider(env.request, { name: '转型' });
+  const res = await env.request.patch(`/api/settings/providers/${provider.id}`, { kind: 'embedding' });
+  expect(res.status).toBe(200);
+  expect(res.body).toMatchObject({ kind: 'embedding', name: '转型' });
+});
+
 it('重名供应商返回 409', async () => {
   const { request } = createTestApp();
   await seedProvider(request, { name: '同名' });
