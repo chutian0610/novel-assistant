@@ -11,6 +11,17 @@ export const TASK_LABELS: Record<TaskType, string> = {
   analyze: '爽点评测',
 };
 
+/** 思考力度（OpenAI reasoning_effort 风格）：与 server/src/llm/types.ts 镜像；
+ * null=未配置，服务端回退环境变量任务默认（结构化 low、创意任务网关默认） */
+export const EFFORT_OPTIONS = ['low', 'medium', 'high'] as const;
+export type ReasoningEffort = (typeof EFFORT_OPTIONS)[number];
+
+export const EFFORT_LABELS: Record<ReasoningEffort, string> = {
+  low: '低',
+  medium: '中',
+  high: '高',
+};
+
 export interface Provider {
   id: number;
   name: string;
@@ -27,6 +38,7 @@ export interface TaskRoute {
   providerId: number | null;
   providerName: string | null;
   model: string;
+  effort: ReasoningEffort | null;
   enabled: boolean;
   effectiveModel: string | null;
   updatedAt: string;

@@ -20,6 +20,7 @@ it('合并路由覆写与供应商配置；覆写为空时回退供应商默认�
   );
   insertRoute.run(providerId, '', 1, 'outline');
   insertRoute.run(providerId, 'override-m', 1, 'draft');
+  db.prepare('UPDATE llm_task_routes SET effort = ? WHERE task = ?').run('low', 'draft');
 
   expect(resolveRoute(db, 'outline')).toEqual({
     providerId,
@@ -27,8 +28,10 @@ it('合并路由覆写与供应商配置；覆写为空时回退供应商默认�
     baseUrl: 'https://api.example.com/v1',
     apiKey: 'sk-x',
     model: 'flagship-x',
+    effort: null,
   });
   expect(resolveRoute(db, 'draft')?.model).toBe('override-m');
+  expect(resolveRoute(db, 'draft')?.effort).toBe('low');
 });
 
 it('路由未指派、路由停用或供应商停用时返回 null', async () => {
