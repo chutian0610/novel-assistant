@@ -11,6 +11,14 @@ const MAX_ITEMS_PER_CHAPTER = 20;
 const MAX_TITLE_LENGTH = 200;
 const MAX_CONTENT_LENGTH = 50_000;
 
+/** 单章正文截断上限（issue #77）：网文章节 2-7k 字且素材集中在前段，超长章全量进 prompt
+ * 只徒增消耗（上下文越大成本越大）。可用环境变量 EXTRACT_PREVIEW_CHARS 调整。 */
+const EXTRACT_PREVIEW_CHARS = Number(process.env.EXTRACT_PREVIEW_CHARS) || 4_000;
+
+/** 单批抽取的并发章数（issue #77）：extract 走 effort=low 后单章仅数秒，受限并发把数百章
+ * 长书的逐章抽取总时长压到约 1/N；默认保守 3 防网关限流。可用环境变量 EXTRACT_CONCURRENCY 调整。 */
+const EXTRACT_CONCURRENCY = Math.max(1, Number(process.env.EXTRACT_CONCURRENCY) || 3);
+
 const SYSTEM_PROMPT = `你是网文拆书助手，从给定章节中抽取四类素材：setting（设定卡：世界观/人物/物品/势力/地点）、trope（桥段：冲突模式与情节展开）、style（文风样本：场景描写与句式节奏）、skeleton（书骨骼：节奏曲线/卷纲结构/人物原型）。
 只输出 JSON，不要输出任何其他文字。格式：
 {"materials":[{"type":"setting","title":"素材标题","content":"素材正文","payload":{}}]}
@@ -34,6 +42,8 @@ export interface ExtractedMaterial {
 /**
  * 逐章抽取：每章独立调用 extract 任务路由，成功即落盘（条目 + 章节标记 done），
  * 单章失败不影响其余章节——失败的章保持 pending，下次请求继续（断点续跑）。
+ * 批内按 EXTRACT_CONCURRENCY 受限并发调用（issue #77）；同步假实现下响应脚本仍按章序消费，
+ * 真实网关下各章完成顺序不定，返回的 processed/failed 按章序排序保证稳定。
  * 路由未配置时整体抛 RouteNotConfiguredError（由 API 层映射 409）。
  */
 export async function runExtraction(
@@ -48,33 +58,49 @@ export async function runExtraction(
   const chapters = pendingChapters(db, referenceId, options.chapterIds).slice(0, limit);
   const processed: ExtractRunResult['processed'] = [];
   const failed: ExtractRunResult['failed'] = [];
+  const orderById = new Map(chapters.map((chapter, index) => [chapter.id, index]));
 
-  for (const chapter of chapters) {
-    try {
-      const items = await extractChapter(llm, chapter.title, chapter.content);
-      const run = db.transaction(() => {
-        insertExtractionItems(
-          db,
-          referenceId,
-          items.map((item) => ({ ...item, chapterId: chapter.id, sourceSkeletonId: null }))
-        );
-        markChapterDone(db, chapter.id);
-      });
-      run();
-      processed.push({ chapterId: chapter.id, chapterTitle: chapter.title, itemCount: items.length });
-    } catch (cause) {
-      if (cause instanceof RouteNotConfiguredError) throw cause;
-      const message = cause instanceof Error ? cause.message : String(cause);
-      failed.push({ chapterId: chapter.id, chapterTitle: chapter.title, error: message });
+  // 受限并发的工作池（issue #77）：游标分发章节，单章失败入 failed 不中断其余；
+  // 路由丢失（提取中被删）停止分发新章并整体抛出，与原串行语义一致
+  let cursor = 0;
+  let routeLost: RouteNotConfiguredError | null = null;
+  const worker = async (): Promise<void> => {
+    while (cursor < chapters.length && routeLost === null) {
+      const chapter = chapters[cursor++]!;
+      try {
+        const items = await extractChapter(llm, chapter.title, chapter.content);
+        db.transaction(() => {
+          insertExtractionItems(
+            db,
+            referenceId,
+            items.map((item) => ({ ...item, chapterId: chapter.id, sourceSkeletonId: null }))
+          );
+          markChapterDone(db, chapter.id);
+        })();
+        processed.push({ chapterId: chapter.id, chapterTitle: chapter.title, itemCount: items.length });
+      } catch (cause) {
+        if (cause instanceof RouteNotConfiguredError) {
+          routeLost = cause;
+          return;
+        }
+        const message = cause instanceof Error ? cause.message : String(cause);
+        failed.push({ chapterId: chapter.id, chapterTitle: chapter.title, error: message });
+      }
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(EXTRACT_CONCURRENCY, chapters.length) }, () => worker()));
 
+  if (routeLost) throw routeLost;
+  const byChapterOrder = (a: { chapterId: number }, b: { chapterId: number }) =>
+    orderById.get(a.chapterId)! - orderById.get(b.chapterId)!;
+  processed.sort(byChapterOrder);
+  failed.sort(byChapterOrder);
   return { processed, failed, remaining: remainingChapterCount(db, referenceId) };
 }
 
 // ---------- 全书骨骼提取（T5） ----------
 
-/** 全书上下文规模上限：最多 60 章、每章取开头 400 字 */
+/** 全书上下文规模上限：最多均匀采样 60 章、每章取开头 400 字 */
 const SKELETON_MAX_CHAPTERS = 60;
 const SKELETON_CHAPTER_PREVIEW = 400;
 
@@ -97,17 +123,31 @@ export function resolvePreviewChars(chapterCount: number): number {
   return Math.max(120, Math.min(SKELETON_CHAPTER_PREVIEW, proportional));
 }
 
+/** 全书均匀采样（issue #77）：超长书不再头部截取——全书等距取 N 个采样点（含首尾两端，
+ * 结局对结构同样关键），后半部分的结构信息不丢失。间距 &gt;1 时采样点严格递增，无重复。 */
+function sampleSkeletonChapters(chapters: ChapterRecord[]): ChapterRecord[] {
+  if (chapters.length <= SKELETON_MAX_CHAPTERS) return chapters;
+  const step = (chapters.length - 1) / (SKELETON_MAX_CHAPTERS - 1);
+  const picked: ChapterRecord[] = [];
+  for (let i = 0; i < SKELETON_MAX_CHAPTERS; i += 1) {
+    picked.push(chapters[Math.round(i * step)]!);
+  }
+  return picked;
+}
+
 /** 从全书章节（标题 + 开头片段）提取结构完整的书骨骼；产出缺任一必备键视为失败。
- * 超长书只注入前 N 章，prompt 中如实标注注入范围与预览缩减情况，避免上下文与「全书」表述不符。 */
+ * 超长书全书均匀采样 N 章（issue #77），prompt 中如实标注采样范围与预览缩减情况，避免上下文与「全书」表述不符。 */
 export async function extractBookSkeleton(llm: LLMProvider, chapters: ChapterRecord[]): Promise<BookSkeletonDraft> {
-  const digestChapters = chapters.slice(0, SKELETON_MAX_CHAPTERS);
+  const digestChapters = sampleSkeletonChapters(chapters);
   const previewChars = resolvePreviewChars(digestChapters.length);
   const previewTruncated = previewChars < SKELETON_CHAPTER_PREVIEW;
   const digest = digestChapters
     .map((chapter) => `【${chapter.title}】\n${chapter.content.slice(0, previewChars)}`)
     .join('\n\n');
   const scope =
-    digestChapters.length === chapters.length ? `全书 ${chapters.length} 章` : `前 ${digestChapters.length} / 共 ${chapters.length} 章`;
+    digestChapters.length === chapters.length
+      ? `全书 ${chapters.length} 章`
+      : `全书 ${chapters.length} 章均匀采样 ${digestChapters.length} 章`;
   if (previewTruncated) {
     console.warn(
       `[skeleton] 输入超字符预算，每章预览缩减至 ${previewChars} 字符（原 ${SKELETON_CHAPTER_PREVIEW}）——当前模型上下文可能不足，产出质量可能下降`
@@ -162,10 +202,15 @@ export async function adaptBookSkeleton(llm: LLMProvider, skeleton: BookSkeleton
 }
 
 async function extractChapter(llm: LLMProvider, chapterTitle: string, content: string) {
+  // 正文截断（issue #77）：素材集中前段是网文惯例，超长章截取并在 prompt 中如实标注截取口径
+  const body =
+    content.length > EXTRACT_PREVIEW_CHARS
+      ? `${content.slice(0, EXTRACT_PREVIEW_CHARS)}\n（本章共 ${content.length} 字，已截取前 ${EXTRACT_PREVIEW_CHARS} 字）`
+      : content;
   const request: ChatRequest = {
     messages: [
       { role: 'system', content: SYSTEM_PROMPT },
-      { role: 'user', content: `【章节标题】${chapterTitle}\n【章节正文】\n${content}` },
+      { role: 'user', content: `【章节标题】${chapterTitle}\n【章节正文】\n${body}` },
     ],
     temperature: 0.2,
     maxTokens: STRUCTURED_MAX_TOKENS,
