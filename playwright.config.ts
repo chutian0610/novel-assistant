@@ -22,7 +22,7 @@ export default defineConfig({
       url: 'http://localhost:8811/health',
       reuseExistingServer: false,
       env: {
-        DB_PATH: 'data/e2e-playwright.sqlite',
+        DB_PATH: 'data/e2e.sqlite',
         PORT: '8811',
         ...process.env,
       } as Record<string, string>,
