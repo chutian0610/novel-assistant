@@ -44,6 +44,8 @@ export interface BatchStopped {
   /** 停止时所在章（limit/none 为 null） */
   idx: number | null;
   message: string;
+  /** error 细分：route = 路由未配置（与旧 mapPipelineError 的 409 契约对应） */
+  errorKind?: 'route';
 }
 
 export interface BatchResult {

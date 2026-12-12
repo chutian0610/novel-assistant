@@ -1,4 +1,5 @@
 import type { DB } from '../db/open';
+import { RouteNotConfiguredError } from '../llm/routed';
 import type { LLMProvider } from '../llm/types';
 import { PackingRangeError } from '../packing/pack';
 import { runBatch, type BatchControl, type BatchResult, type BatchStopReason } from './batch';
@@ -19,10 +20,17 @@ import { toCompactRun } from './store';
 export type BatchTaskScope = 'batch' | 'single';
 export type BatchTaskStatus = 'running' | 'stopping' | 'done' | 'interrupted';
 
-/** 任务汇总（batch_runs.summary JSON）：汇总卡（章数/字数/挂起数/耗时）与结束原因 */
+/** 任务汇总（batch_runs.summary JSON）：汇总卡（章数/字数/挂起数/耗时）与结束原因。
+ *  镜像副本：web/src/types.ts BatchRunSummary，增删字段须两处同步。 */
 export interface BatchTaskSummary {
   completedIdx: number[];
-  stopped: { reason: BatchStopReason; idx: number | null; message: string };
+  stopped: {
+    reason: BatchStopReason;
+    idx: number | null;
+    message: string;
+    /** error 细分：route = 路由未配置（旧契约 409；测试 shim 与前端提示用） */
+    errorKind?: 'route';
+  };
   nextIdx: number | null;
   /** 完成章的字数合计 */
   charCount: number;
@@ -44,7 +52,9 @@ export interface BatchRunRow {
   finished_at: string | null;
 }
 
-/** 进程内活跃任务注册表：重启即空，GET 侧据此把孤儿 running 行标 interrupted */
+/** 进程内活跃任务注册表：runId → 在跑 Promise。本质是进程级状态（Promise 无法落库），
+ *  重启即空——GET 侧 settleIfOrphan 据此把上一进程遗留的 running 行标 interrupted。
+ *  多实例共库不在支持范围（与 #63 锁同口径），注册表不做跨进程同步。 */
 const active = new Map<number, Promise<void>>();
 
 export function isTaskAlive(runId: number): boolean {
@@ -78,17 +88,12 @@ export function requestStop(db: DB, bookId: number): BatchRunRow | null {
   return { ...row, status: 'stopping' };
 }
 
-/** 进程重启清扫：任何 running/stopping 行的循环都已随旧进程消失 → interrupted */
-export function markInterrupted(db: DB): void {
-  db.prepare("UPDATE batch_runs SET status = 'interrupted', stop_message = '进程重启中断', finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status IN ('running', 'stopping')").run();
-}
-
 /** 惰性兜底：行仍 running/stopping 但进程内无活跃 Promise（重启漏网）→ 标 interrupted。
  *  就地改写传入行（status/stop_message/finished_at），调用方的投影与库一致。 */
 export function settleIfOrphan(db: DB, row: BatchRunRow): BatchTaskStatus {
   if ((row.status === 'running' || row.status === 'stopping') && !active.has(row.id)) {
     row.status = 'interrupted';
-    row.stop_message = '进程重启中断';
+    row.stop_message = `进程重启中断${row.current_idx !== null ? `（中断于第 ${row.current_idx} 章）` : ''}`;
     row.finished_at = new Date().toISOString();
     db.prepare(
       "UPDATE batch_runs SET status = 'interrupted', stop_message = ?, finished_at = ? WHERE id = ?"
@@ -112,6 +117,25 @@ export function getLatestTask(db: DB, bookId: number): BatchRunRow | null {
     (db.prepare('SELECT * FROM batch_runs WHERE book_id = ? ORDER BY id DESC LIMIT 1').get(bookId) as BatchRunRow | undefined) ??
     null
   );
+}
+
+/** 错误停止的汇总（batch 兜底与单章 catch 共用形状） */
+function errorStopSummary(
+  db: DB,
+  bookId: number,
+  startedAt: number,
+  message: string,
+  idx: number | null,
+  errorKind?: 'route'
+): BatchTaskSummary {
+  return {
+    completedIdx: [],
+    stopped: { reason: 'error', idx, message, errorKind },
+    nextIdx: idx,
+    charCount: 0,
+    suspensions: pendingSuspensions(db, bookId),
+    elapsedMs: Date.now() - startedAt,
+  };
 }
 
 function pendingSuspensions(db: DB, bookId: number): number {
@@ -156,14 +180,7 @@ export function startBatchTask(db: DB, llm: LLMProvider, bookId: number): number
     .catch((cause) => {
       // runBatch 内部已兜底阶段错误；此处只剩编程错误——落盘成 error 停止，不让任务悬挂
       const message = cause instanceof Error ? cause.message : String(cause);
-      finishTask(db, runId, {
-        completedIdx: [],
-        stopped: { reason: 'error', idx: null, message: `连跑任务异常终止：${message}` },
-        nextIdx: null,
-        charCount: 0,
-        suspensions: pendingSuspensions(db, bookId),
-        elapsedMs: Date.now() - startedAt,
-      });
+      finishTask(db, runId, errorStopSummary(db, bookId, startedAt, `连跑任务异常终止：${message}`, null));
     });
   active.set(runId, promise);
   return runId;
@@ -204,7 +221,12 @@ export function startSingleTask(db: DB, llm: LLMProvider, bookId: number, idx: n
       const message = cause instanceof Error ? cause.message : String(cause);
       return {
         completed: [],
-        stopped: { reason: 'error' as BatchStopReason, idx, message: `第 ${idx} 章生成失败：${message}` },
+        stopped: {
+          reason: 'error' as BatchStopReason,
+          idx,
+          message: `第 ${idx} 章生成失败：${message}`,
+          errorKind: cause instanceof RouteNotConfiguredError ? ('route' as const) : undefined,
+        },
         nextIdx: idx,
       };
     })

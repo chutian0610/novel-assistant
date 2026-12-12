@@ -708,13 +708,16 @@ export const BATCH_STOP_REASON_LABELS: Record<BatchStopReason, string> = {
   none: '没有待生成章节',
 };
 
-/** 异步生成任务（#67）：连跑/单章同一套任务模型，202 发起后经 batch-run 端点轮询 */
+/** 异步生成任务（#67）：连跑/单章同一套任务模型，202 发起后经 batch-run 端点轮询。
+ *  镜像副本：server/src/pipeline/batch-runner.ts BatchTaskSummary，增删字段须两处同步 */
 export interface BatchRunSummary {
   completedIdx: number[];
   stopped: {
     reason: BatchStopReason;
     idx: number | null;
     message: string;
+    /** error 细分：route = 路由未配置 */
+    errorKind?: 'route';
   };
   nextIdx: number | null;
   /** 完成章的字数合计 */
@@ -724,6 +727,7 @@ export interface BatchRunSummary {
   elapsedMs: number;
 }
 
+/** 镜像副本：server/src/api/chapters.ts toBatchRunStatus 投影，增删字段须两处同步 */
 export interface BatchRunStatus {
   id: number;
   scope: 'batch' | 'single';

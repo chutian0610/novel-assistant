@@ -113,11 +113,14 @@ function stopPolling() {
 }
 
 async function pollOnce() {
-  if (document.hidden) return; // 页面不可见跳过请求，间隔照走
+  if (document.hidden) return; // 页面不可见跳过请求，间隔照走；收尾处理推迟到可见后的下个 tick
   try {
     const res = await api.get<BatchRunResponse>(`/api/books/${bookId.value}/batch-run`);
     batchRun.value = res.run;
-    if (res.run && !isTaskActive(res.run)) {
+    if (!res.run) {
+      // 任务记录消失（换书/清库）：停轮询避免空转
+      stopPolling();
+    } else if (!isTaskActive(res.run)) {
       stopPolling();
       await onTaskSettled(res.run);
     }
@@ -329,6 +332,7 @@ async function resyncFacts() {
 
 async function load() {
   const id = bookId.value;
+  stopPolling(); // 换书/重载：先停旧轮询，防旧 interval 对新书端点空转
   if (!Number.isInteger(id) || id <= 0) {
     loadError.value = `非法的书 id：${route.params.id}`;
     loading.value = false;
@@ -406,7 +410,7 @@ onUnmounted(stopPolling);
           <button
             class="btn btn-primary"
             type="button"
-            :disabled="generatableChapters.length === 0 || generating || newChapterIdx === null"
+            :disabled="generatableChapters.length === 0 || generating || batchRunning || newChapterIdx === null"
             @click="generate"
           >
             {{ generating && batchRun ? `正在生成 · ${progressText(batchRun)}……` : `生成第 ${newChapterIdx ?? '-'} 章` }}
@@ -433,7 +437,7 @@ onUnmounted(stopPolling);
           <button
             class="btn btn-primary"
             type="button"
-            :disabled="batchRunning || (pipelineSettings !== null && pipelineSettings.mode !== 'auto')"
+            :disabled="batchRunning || generating || (pipelineSettings !== null && pipelineSettings.mode !== 'auto')"
             @click="runBatch"
           >
             {{ batchRunning && batchRun ? `连跑中 · ${progressText(batchRun)}……` : `连跑至多 ${pipelineSettings?.autoRunLimit ?? 5} 章` }}

@@ -13,7 +13,6 @@ import { getPipelineQueue } from '../pipeline/batch';
 import {
   getActiveTask,
   getLatestTask,
-  markInterrupted,
   requestStop,
   settleIfOrphan,
   startBatchTask,
@@ -70,8 +69,6 @@ export interface ChapterListItem {
 export function chaptersRoutes(deps: { db: DB; llm: LLMProvider }) {
   const { db, llm } = deps;
   const app = new Hono();
-  // 进程重启清扫：上一进程遗留的 running/stopping 任务行 → interrupted（章节断点在 pipeline_runs）
-  markInterrupted(db);
 
   /** 活跃任务互斥（#67）：同书同时只允许一个生成任务（连跑或单章） */
   function requireNoActiveTask(bookId: number): void {
@@ -85,9 +82,9 @@ export function chaptersRoutes(deps: { db: DB; llm: LLMProvider }) {
   }
 
   /** batch-run 行 → 轮询投影：summary 解 JSON，current 带当前章的管线阶段供进度显示 */
-  function toBatchRunStatus(db2: DB, bookId: number, row: BatchRunRow) {
-    const status = settleIfOrphan(db2, row);
-    const run = row.current_idx !== null ? getRun(db2, bookId, row.current_idx) : null;
+  function toBatchRunStatus(bookId: number, row: BatchRunRow) {
+    const status = settleIfOrphan(db, row);
+    const run = row.current_idx !== null ? getRun(db, bookId, row.current_idx) : null;
     return {
       id: row.id,
       scope: row.scope satisfies BatchTaskScope,
@@ -173,10 +170,10 @@ export function chaptersRoutes(deps: { db: DB; llm: LLMProvider }) {
 
   // ---------- 全自动连跑与批量队列视图（T13，ADR-0001 全自动预设） ----------
 
-  // 连跑：协作预设拒绝（逐章审阅语义）；从第一个未完成章连续生成至上限后暂停待审。
-  // 同书互斥（issue #63）：存在 running/suspended 运行记录时拒绝新 batch——防止并发连跑
-  // 对同一本书交叉写入（V4 实验实录：断点续跑误判旧批已结束，双 batch 并发踩踏）。
-  // #67 异步化：202 返回任务 id，循环脱离 HTTP 请求后台执行（页面离开不中断）。
+  // 连跑（#67 异步化：202 返回任务 id，循环脱离 HTTP 请求后台执行，页面离开不中断）。
+  // 校验顺序：挂起阻塞（等作者裁决）→ 协作预设拒绝 → 活跃任务互斥（#67）→
+  // #63 陈旧 running 启发式兜底（防并发连跑交叉写入，V4 实验实录：
+  // 断点续跑误判旧批已结束，双 batch 并发踩踏）。
   app.post('/books/:id/chapters/batch-generate', (c) => {
     const bookId = parseId(c.req.param('id'));
     requireBook(db, bookId, c.req.param('id'));
@@ -221,15 +218,19 @@ export function chaptersRoutes(deps: { db: DB; llm: LLMProvider }) {
     const bookId = parseId(c.req.param('id'));
     requireBook(db, bookId, c.req.param('id'));
     const row = getActiveTask(db, bookId) ?? getLatestTask(db, bookId);
-    return c.json({ run: row ? toBatchRunStatus(db, bookId, row) : null });
+    return c.json({ run: row ? toBatchRunStatus(bookId, row) : null });
   });
 
   // 优雅停（#67）：写 stopping，当前章 commit 完整落盘后停（单章任务无章界，不可停）
   app.post('/books/:id/batch-run/stop', (c) => {
     const bookId = parseId(c.req.param('id'));
     requireBook(db, bookId, c.req.param('id'));
+    const active = getActiveTask(db, bookId);
+    if (active && active.scope !== 'batch') {
+      throw new HttpError(409, '当前是单章生成任务，不可中断；等它收尾即可');
+    }
     const row = requestStop(db, bookId);
-    if (!row) throw new HttpError(404, '没有可停止的连跑任务（单章任务不可中断）');
+    if (!row) throw new HttpError(404, '没有进行中的连跑任务');
     return c.json({ id: row.id, status: row.status });
   });
 

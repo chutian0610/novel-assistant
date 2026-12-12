@@ -398,9 +398,8 @@ export async function generateAndWait(env: TestEnv, bookId: number, idx: number)
   const stopped = summary?.stopped;
   if (stopped?.reason === 'precondition') return { status: 409, body: { error: stopped.message } };
   if (stopped?.reason === 'error') {
-    // 路由未配置旧契约是 409（mapPipelineError），其余阶段失败 502；async 化后只剩 message 可辨
-    const status = stopped.message.includes('尚未配置可用的模型路由') ? 409 : 502;
-    return { status, body: { error: stopped.message } };
+    // 路由未配置旧契约是 409（mapPipelineError），其余阶段失败 502；errorKind 由服务端落 summary
+    return { status: stopped.errorKind === 'route' ? 409 : 502, body: { error: stopped.message } };
   }
   const chapter = getChapter(env.db, bookId, idx);
   const chapterId = getChapterId(env.db, bookId, idx);
