@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { FakeLLM } from '../src/llm/fake';
 import { draftResult, PASS_TEXT, semanticResult } from './text-fixtures';
-import { configureRoute, createTestApp, seedBook, seedChapterOutline, seedVolume } from './helpers';
+import { configureRoute, createTestApp, generateAndWait, seedBook, seedChapterOutline, seedVolume } from './helpers';
 
 /** 预置两卷三章并全部生成（三章同用达标正文，标题各不相同） */
 async function seedExportBook(llm: FakeLLM) {
@@ -24,7 +24,7 @@ async function seedExportBook(llm: FakeLLM) {
     await configureRoute(request, task);
   }
   for (let idx = 1; idx <= 3; idx++) {
-    const res = await request.post(`/api/books/${book.id}/chapters/${idx}/generate`, {});
+    const res = await generateAndWait(env, book.id, idx);
     if (res.status !== 200) throw new Error(`生成第 ${idx} 章失败：${res.status} ${JSON.stringify(res.body)}`);
   }
   return { env, bookId: book.id, volume1, volume2 };
@@ -87,7 +87,7 @@ it('未生成章不进导出；全书无落稿章节时 409', async () => {
   for (const task of ['draft', 'verify'] as const) {
     await configureRoute(request, task);
   }
-  await request.post(`/api/books/${book.id}/chapters/1/generate`, {});
+  await generateAndWait(env, book.id, 1);
 
   const partial = await request.get(`/api/books/${book.id}/export?format=txt`);
   expect(partial.status).toBe(200);

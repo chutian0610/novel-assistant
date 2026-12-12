@@ -6,6 +6,8 @@ import { getRequestListener } from '@hono/node-server';
 import request from 'supertest';
 import { afterEach } from 'vitest';
 import { createApp } from '../src/app';
+import { waitTaskSettled } from '../src/pipeline/batch-runner';
+import { getChapter, getChapterId, getRun, listSnapshots } from '../src/pipeline/store';
 import { openDatabase, type DB } from '../src/db/open';
 import { FakeLLM } from '../src/llm/fake';
 import type { LLMProvider } from '../src/llm/types';
@@ -377,4 +379,58 @@ export async function seedForeshadow(
   });
   if (res.status !== 201) throw new Error(`预置伏笔失败：${res.status} ${JSON.stringify(res.body)}`);
   return res.body;
+}
+
+// ---------- 异步任务适配（#67） ----------
+
+/**
+ * 同步语义的单章生成（测试适配 202 化）：POST 202 → 等任务收尾 → 还原旧响应契约。
+ * - 收尾 done：200 { chapter, run }（从库读回，与旧同步响应同形）
+ * - 收尾 suspended：200 { chapter: null, run }（挂起未落稿，与旧契约一致）
+ * - 收尾 error/precondition：502/409 { error }（对应旧 mapPipelineError 映射）
+ * - 同步拒绝（409 互斥等）：原样透传
+ */
+export async function generateAndWait(env: TestEnv, bookId: number, idx: number) {
+  const post = await env.request.post(`/api/books/${bookId}/chapters/${idx}/generate`, {});
+  if (post.status !== 202) return post;
+  const row = await waitTaskSettled(env.db, bookId);
+  const summary = row.summary ? JSON.parse(row.summary) : null;
+  const stopped = summary?.stopped;
+  if (stopped?.reason === 'precondition') return { status: 409, body: { error: stopped.message } };
+  if (stopped?.reason === 'error') {
+    // 路由未配置旧契约是 409（mapPipelineError），其余阶段失败 502；errorKind 由服务端落 summary
+    return { status: stopped.errorKind === 'route' ? 409 : 502, body: { error: stopped.message } };
+  }
+  const chapter = getChapter(env.db, bookId, idx);
+  const chapterId = getChapterId(env.db, bookId, idx);
+  return {
+    status: 200,
+    body: { chapter, run: getRun(env.db, bookId, idx), snapshots: chapterId ? listSnapshots(env.db, chapterId) : [] },
+  };
+}
+
+/** 同步语义的连跑（测试适配 202 化）：completed 压缩为章号数组 */
+export async function batchAndWait(env: TestEnv, bookId: number) {
+  const post = await env.request.post(`/api/books/${bookId}/chapters/batch-generate`, {});
+  if (post.status !== 202) return post;
+  const done = await waitSettled(env, bookId);
+  return {
+    status: 200,
+    body: {
+      completedIdx: done.summary?.completedIdx ?? [],
+      stopped: done.summary?.stopped ?? { reason: 'error', idx: null, message: '任务无汇总' },
+      nextIdx: done.summary?.nextIdx ?? null,
+    },
+  };
+}
+
+/** 等最新任务收尾，返回行状态 + 解析后的汇总（测试断言任务生命周期用） */
+export async function waitSettled(env: TestEnv, bookId: number) {
+  const row = await waitTaskSettled(env.db, bookId);
+  return {
+    status: row.status,
+    scope: row.scope,
+    stopMessage: row.stop_message,
+    summary: row.summary ? JSON.parse(row.summary) : null,
+  };
 }

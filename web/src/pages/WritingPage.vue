@@ -1,24 +1,23 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
 import { useDirtyGuard } from '../composables/useDirtyGuard';
 import type {
-  BatchResult,
+  BatchRunResponse,
+  BatchRunStatus,
   Book,
   Chapter,
   ChapterDetail,
   ChapterListItem,
   ChapterListResponse,
   EchoSearchResponse,
-  GenerateResult,
   OutlineTree,
   PipelineRun,
   PipelineSettings,
   QueueItem,
   QueueResponse,
 } from '../types';
-import type { BatchStopReason } from '../types';
 import {
   BATCH_STOP_REASON_LABELS,
   INTERVENTION_MODE_LABELS,
@@ -81,15 +80,76 @@ const loading = ref(true);
 const loadError = ref<string | null>(null);
 const generateError = ref<string | null>(null);
 const actionError = ref<string | null>(null);
-const generating = ref(false);
 const saving = ref(false);
 
-// 批量连跑（T13）：预设、队列视图与连跑结果
+// 批量连跑（T13 → #67 异步任务）：预设、队列视图与任务轮询
 const pipelineSettings = ref<PipelineSettings | null>(null);
 const queueItems = ref<QueueItem[]>([]);
-const batchRunning = ref(false);
-/** 连跑停止信息（reason 标签 + 服务端 message）；null = 本次未跑或已过时 */
-const batchNotice = ref<{ reason: BatchStopReason; message: string } | null>(null);
+/** 当前/最近一次异步生成任务（连跑或单章，轮询数据源）；null=本书尚无任务记录 */
+const batchRun = ref<BatchRunStatus | null>(null);
+let pollTimer: number | null = null;
+
+function isTaskActive(run: BatchRunStatus | null): boolean {
+  return run !== null && (run.status === 'running' || run.status === 'stopping');
+}
+
+const batchRunning = computed(() => isTaskActive(batchRun.value) && batchRun.value?.scope === 'batch');
+const generating = computed(() => isTaskActive(batchRun.value) && batchRun.value?.scope === 'single');
+
+/** 进度文案「第 X 章 · draft（2/5）」；任务无当前章时退回通用文案 */
+function progressText(run: BatchRunStatus): string {
+  const stageOrdinal: Record<string, number> = { prepare: 1, draft: 2, verify: 3, fix: 4, commit: 5, done: 5 };
+  if (run.current && run.current.idx !== null) {
+    return `第 ${run.current.idx} 章 · ${PIPELINE_STAGE_LABELS[run.current.stage]}（${stageOrdinal[run.current.stage]}/5）`;
+  }
+  return run.scope === 'batch' ? '准备中' : `第 ${run.targetIdx ?? '-'} 章 · 准备中`;
+}
+
+function stopPolling() {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+async function pollOnce() {
+  if (document.hidden) return; // 页面不可见跳过请求，间隔照走；收尾处理推迟到可见后的下个 tick
+  try {
+    const res = await api.get<BatchRunResponse>(`/api/books/${bookId.value}/batch-run`);
+    batchRun.value = res.run;
+    if (!res.run) {
+      // 任务记录消失（换书/清库）：停轮询避免空转
+      stopPolling();
+    } else if (!isTaskActive(res.run)) {
+      stopPolling();
+      await onTaskSettled(res.run);
+    }
+  } catch {
+    // 轮询失败静默：下个间隔重试
+  }
+}
+
+function startPolling() {
+  stopPolling();
+  pollTimer = window.setInterval(pollOnce, 2000);
+  void pollOnce();
+}
+
+/** 任务收尾：刷新列表与队列；连跑渲染汇总卡，单章定位新章或落错误提示 */
+async function onTaskSettled(run: BatchRunStatus) {
+  await Promise.allSettled([refreshList(), refreshQueue()]);
+  const summary = run.summary;
+  if (!summary) return;
+  if (run.scope === 'batch') {
+    if (summary.completedIdx.length > 0) await select(summary.completedIdx[summary.completedIdx.length - 1]!);
+    return;
+  }
+  if (summary.stopped.reason === 'none' && summary.completedIdx.length > 0) {
+    await select(summary.completedIdx[summary.completedIdx.length - 1]!);
+  } else {
+    generateError.value = summary.stopped.message;
+  }
+}
 
 /** 单章生成入口：只列已批准/锁定的章纲（章号 = 大纲树扁平序，与管线章号映射一致） */
 const generatableChapters = computed(() => {
@@ -120,6 +180,12 @@ function formatTime(raw: string): string {
   return raw.replace('T', ' ').slice(0, 16);
 }
 
+/** 耗时人性化（#67 汇总卡）：秒级直接显示，超一分钟进位 */
+function formatElapsed(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  return seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : `${seconds} 秒`;
+}
+
 async function refreshList() {
   chapters.value = (await api.get<ChapterListResponse>(`/api/books/${bookId.value}/chapters`)).items;
 }
@@ -142,29 +208,30 @@ function queueStatusClass(item: QueueItem): string {
   return '';
 }
 
-/** 全自动连跑：从第一个未完成章连续生成至上限（挂起/失败即停，断点已落盘） */
+/** 全自动连跑（#67 异步任务）：202 发起后轮询进度；完成/挂起/失败经汇总卡呈现 */
 async function runBatch() {
   if (batchRunning.value) return;
   // 完成后会定位到最后一章；dirty 先确认丢弃，避免收尾覆盖丢稿
   if (!(await confirmLeave())) return;
   discardDirty();
-  batchRunning.value = true;
   generateError.value = null;
   try {
-    const result = await api.post<BatchResult>(`/api/books/${bookId.value}/chapters/batch-generate`, {});
-    batchNotice.value = {
-      reason: result.stopped.reason,
-      message: `${BATCH_STOP_REASON_LABELS[result.stopped.reason]}：${result.stopped.message}`,
-    };
-    await refreshList();
-    await refreshQueue();
-    const last = result.completed[result.completed.length - 1];
-    if (last) await select(last.idx);
+    await api.post<{ runId: number }>(`/api/books/${bookId.value}/chapters/batch-generate`, {});
+    startPolling();
   } catch (cause) {
     generateError.value = errorMessage(cause);
     await Promise.allSettled([refreshList(), refreshQueue()]);
-  } finally {
-    batchRunning.value = false;
+  }
+}
+
+/** 优雅停：写 stopping，当前章 commit 完整落盘后停（不开新章） */
+async function stopBatch() {
+  if (!batchRunning.value) return;
+  try {
+    await api.post(`/api/books/${bookId.value}/batch-run/stop`, {});
+    await pollOnce();
+  } catch (cause) {
+    generateError.value = errorMessage(cause);
   }
 }
 
@@ -194,32 +261,23 @@ function discardDirty() {
   if (detail.value !== null) editorContent.value = detail.value.chapter.content;
 }
 
+/** 单章生成（#67 异步任务）：与连跑同一套任务模型，进度「第 X 章 · draft（2/5）」 */
 async function generate() {
   if (newChapterIdx.value === null || generating.value) return;
   // 完成后会定位到新章；dirty 先确认丢弃，避免收尾覆盖丢稿
   if (!(await confirmLeave())) return;
   discardDirty();
-  generating.value = true;
   generateError.value = null;
   try {
-    const result = await api.post<GenerateResult>(
+    await api.post<{ runId: number }>(
       `/api/books/${bookId.value}/chapters/${newChapterIdx.value}/generate`,
       {}
     );
-    await Promise.all([refreshList(), refreshQueue()]);
-    if (result.chapter) {
-      await select(result.chapter.idx);
-    } else {
-      // 闸门未过（重写轮次用尽 / 语义冲突）：管线挂起，去挂起队列裁决
-      generateError.value =
-        '闸门未过，本章已挂起等待人工裁决（fix 重写轮次用尽或语义核查发现事实矛盾）。到挂起队列处理后可自动提交。';
-    }
+    startPolling();
   } catch (cause) {
     generateError.value = errorMessage(cause);
     // 失败也已落盘（断点续跑的起点），刷新列表与队列呈现运行状态
     await Promise.allSettled([refreshList(), refreshQueue()]);
-  } finally {
-    generating.value = false;
   }
 }
 
@@ -274,6 +332,7 @@ async function resyncFacts() {
 
 async function load() {
   const id = bookId.value;
+  stopPolling(); // 换书/重载：先停旧轮询，防旧 interval 对新书端点空转
   if (!Number.isInteger(id) || id <= 0) {
     loadError.value = `非法的书 id：${route.params.id}`;
     loading.value = false;
@@ -287,6 +346,12 @@ async function load() {
     await refreshList();
     await refreshQueue();
     pipelineSettings.value = await api.get<PipelineSettings>('/api/settings/pipeline').catch(() => null);
+    // 页面刷新后恢复任务轮询（#67：连跑不因页面关闭/刷新而中断）
+    batchRun.value = await api
+      .get<BatchRunResponse>(`/api/books/${id}/batch-run`)
+      .then((res) => res.run)
+      .catch(() => null);
+    if (isTaskActive(batchRun.value)) startPolling();
     // 选中章仍在则保留；否则按 ?chapter=N 定位（雷达标注页跳转入口），再退回第一已生成章
     const queryChapter = Number(route.query.chapter);
     if (selectedIdx.value === null && Number.isInteger(queryChapter) && queryChapter >= 1) {
@@ -314,6 +379,7 @@ onBeforeRouteLeave(confirmLeave);
 onBeforeRouteUpdate(confirmLeave);
 watch(bookId, load);
 onMounted(load);
+onUnmounted(stopPolling);
 </script>
 
 <template>
@@ -344,11 +410,12 @@ onMounted(load);
           <button
             class="btn btn-primary"
             type="button"
-            :disabled="generatableChapters.length === 0 || generating || newChapterIdx === null"
+            :disabled="generatableChapters.length === 0 || generating || batchRunning || newChapterIdx === null"
             @click="generate"
           >
-            {{ generating ? `正在生成第 ${newChapterIdx} 章（prepare→draft→verify→fix→commit）……` : `生成第 ${newChapterIdx ?? '-'} 章` }}
+            {{ generating && batchRun ? `正在生成 · ${progressText(batchRun)}……` : `生成第 ${newChapterIdx ?? '-'} 章` }}
           </button>
+          <span class="muted small">单章走五阶段管线（多次模型调用，通常 1-3 分钟）；页面关闭后生成后台继续。</span>
           <RouterLink :to="`/books/${bookId}/suspensions`" class="btn btn-ghost small">挂起队列</RouterLink>
           <RouterLink :to="`/books/${bookId}/metrics`" class="btn btn-ghost small">检测报告</RouterLink>
         </div>
@@ -370,18 +437,41 @@ onMounted(load);
           <button
             class="btn btn-primary"
             type="button"
-            :disabled="batchRunning || (pipelineSettings !== null && pipelineSettings.mode !== 'auto')"
+            :disabled="batchRunning || generating || (pipelineSettings !== null && pipelineSettings.mode !== 'auto')"
             @click="runBatch"
           >
-            {{ batchRunning ? '连跑中（逐章 prepare→draft→verify→fix→commit）……' : `连跑至多 ${pipelineSettings?.autoRunLimit ?? 5} 章` }}
+            {{ batchRunning && batchRun ? `连跑中 · ${progressText(batchRun)}……` : `连跑至多 ${pipelineSettings?.autoRunLimit ?? 5} 章` }}
+          </button>
+          <button
+            v-if="batchRunning"
+            class="btn btn-danger-ghost"
+            type="button"
+            :disabled="batchRun?.status === 'stopping'"
+            @click="stopBatch"
+          >
+            {{ batchRun?.status === 'stopping' ? '停止中（当前章跑完即停）' : '停止连跑' }}
           </button>
           <span class="muted small">
-            从第一个未完成章连续生成；到达上限自动暂停待审，任一章挂起即阻塞后续（到挂起队列处理后恢复）。
+            从第一个未完成章连续生成；每章需多次模型调用、通常数分钟，页面关闭后台照跑。到达上限自动暂停待审，任一章挂起即阻塞后续（到挂起队列处理后恢复）。
             {{ pipelineSettings && pipelineSettings.mode !== 'auto' ? '当前为协作预设，连跑不可用——可在设置中切换。' : '' }}
           </span>
         </div>
-        <p v-if="batchNotice" class="batch-notice" :class="{ 'error-text': batchNotice.reason === 'suspended' || batchNotice.reason === 'error' }">
-          【{{ BATCH_STOP_REASON_LABELS[batchNotice.reason] }}】{{ batchNotice.message }}
+        <p v-if="batchRunning" class="batch-notice">
+          {{ batchRun ? progressText(batchRun) : '' }}……{{ batchRun?.status === 'stopping' ? '（停止中：跑完当前章即停，不再开新章）' : '' }}
+        </p>
+        <div
+          v-else-if="batchRun && batchRun.scope === 'batch' && batchRun.summary"
+          class="batch-notice"
+          :class="{ 'error-text': batchRun.summary.stopped.reason === 'suspended' || batchRun.summary.stopped.reason === 'error' }"
+        >
+          <strong>【{{ BATCH_STOP_REASON_LABELS[batchRun.summary.stopped.reason] }}】</strong>{{ batchRun.summary.stopped.message }}
+          <span class="muted small">
+            · 完成 {{ batchRun.summary.completedIdx.length }} 章 / {{ batchRun.summary.charCount }} 字 · 挂起 {{ batchRun.summary.suspensions }} 条 · 耗时 {{ formatElapsed(batchRun.summary.elapsedMs) }}
+          </span>
+          <RouterLink v-if="batchRun.summary.suspensions > 0" :to="`/books/${bookId}/suspensions`" class="btn btn-ghost small">去挂起队列 →</RouterLink>
+        </div>
+        <p v-else-if="batchRun && batchRun.status === 'interrupted' && batchRun.scope === 'batch'" class="batch-notice muted">
+          上次连跑中断（{{ batchRun.stopMessage ?? '进程重启' }}）：断点已保留，再次连跑即从断点继续。
         </p>
         <div v-if="queueItems.length === 0" class="empty muted">本书还没有章纲，队列视图随两级大纲实时生成。</div>
         <div v-else class="writing-list">

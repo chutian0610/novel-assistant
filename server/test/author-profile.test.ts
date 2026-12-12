@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { FakeLLM } from '../src/llm/fake';
 import { draftResult, PASS_TEXT, semanticResult } from './text-fixtures';
-import { configureRoute, createTestApp, seedBook, seedChapterOutline, seedMaterial, seedVolume } from './helpers';
+import { configureRoute, createTestApp, generateAndWait, seedBook, seedChapterOutline, seedMaterial, seedVolume } from './helpers';
 /** 预置一条文风样本素材 */
 async function seedStyle(request: ReturnType<typeof createTestApp>['request'], title = '雪原行军') {
   return seedMaterial(request, {
@@ -144,7 +144,7 @@ it('档案作为常驻内容进入 draft prompt', async () => {
     await configureRoute(request, task);
   }
 
-  const res = await request.post(`/api/books/${book.id}/chapters/1/generate`, {});
+  const res = await generateAndWait(env, book.id, 1);
   expect(res.status).toBe(200);
   const userMessage = llm.calls.find((call) => call.task === 'draft')!.req.messages[1]!.content;
   expect(userMessage).toContain('克制复仇流');

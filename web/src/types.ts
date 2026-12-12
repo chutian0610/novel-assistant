@@ -697,15 +697,54 @@ export interface PipelineSettings {
   similarityTopK: number;
 }
 
-export type BatchStopReason = 'limit' | 'suspended' | 'error' | 'precondition' | 'none';
+export type BatchStopReason = 'limit' | 'suspended' | 'error' | 'precondition' | 'stopped' | 'none';
 
 export const BATCH_STOP_REASON_LABELS: Record<BatchStopReason, string> = {
   limit: '到达连跑上限',
   suspended: '章节挂起待裁决',
   error: '生成失败',
   precondition: '章纲缺失或未批准',
+  stopped: '人工停止',
   none: '没有待生成章节',
 };
+
+/** 异步生成任务（#67）：连跑/单章同一套任务模型，202 发起后经 batch-run 端点轮询。
+ *  镜像副本：server/src/pipeline/batch-runner.ts BatchTaskSummary，增删字段须两处同步 */
+export interface BatchRunSummary {
+  completedIdx: number[];
+  stopped: {
+    reason: BatchStopReason;
+    idx: number | null;
+    message: string;
+    /** error 细分：route = 路由未配置 */
+    errorKind?: 'route';
+  };
+  nextIdx: number | null;
+  /** 完成章的字数合计 */
+  charCount: number;
+  /** 结束时本书待裁决挂起数 */
+  suspensions: number;
+  elapsedMs: number;
+}
+
+/** 镜像副本：server/src/api/chapters.ts toBatchRunStatus 投影，增删字段须两处同步 */
+export interface BatchRunStatus {
+  id: number;
+  scope: 'batch' | 'single';
+  status: 'running' | 'stopping' | 'done' | 'interrupted';
+  targetIdx: number | null;
+  currentIdx: number | null;
+  stopMessage: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+  summary: BatchRunSummary | null;
+  /** 进行中章的管线阶段（进度「第 X 章 · draft（2/5）」数据源） */
+  current: { idx: number | null; stage: PipelineStage; status: PipelineStatus } | null;
+}
+
+export interface BatchRunResponse {
+  run: BatchRunStatus | null;
+}
 
 /** 运行状态摘要（列表/队列等重负载场景用，不带注入视图与双报告） */
 export interface CompactRun {

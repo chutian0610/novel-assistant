@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BLOCK_TARGET_MAX, BLOCK_TARGET_MIN, splitChapterBlocks } from '../src/chapterblocks/blocks';
 import { FakeLLM } from '../src/llm/fake';
-import { configureRoute, createTestApp, seedBook, seedChapterOutline, seedMaterial, seedVolume, type TestEnv } from './helpers';
+import { configureRoute, createTestApp, generateAndWait, seedBook, seedChapterOutline, seedMaterial, seedVolume, type TestEnv } from './helpers';
 import { PASS_TEXT, draftResult, semanticResult } from './text-fixtures';
 
 function blockTexts(content: string): string[] {
@@ -40,10 +40,10 @@ describe('splitChapterBlocks 切块（纯函数）', () => {
 });
 
 /** 批准指定章纲并生成该章（路由由用例自行配置，避免供应商重名） */
-async function commitChapter(request: TestEnv['request'], bookId: number, volumeId: number, idx: number) {
-  const outline = await seedChapterOutline(request, bookId, volumeId, { title: `第${idx}章 测试` });
-  await request.post(`/api/books/${bookId}/outlines/chapters/${outline.id}/status`, { status: 'approved' });
-  const res = await request.post(`/api/books/${bookId}/chapters/${idx}/generate`, {});
+async function commitChapter(env: TestEnv, bookId: number, volumeId: number, idx: number) {
+  const outline = await seedChapterOutline(env.request, bookId, volumeId, { title: `第${idx}章 测试` });
+  await env.request.post(`/api/books/${bookId}/outlines/chapters/${outline.id}/status`, { status: 'approved' });
+  const res = await generateAndWait(env, bookId, idx);
   expect(res.status).toBe(200);
 }
 
@@ -65,11 +65,12 @@ function materialRowCount(db: TestEnv['db']): number {
 describe('T19 正文块向量：回灌管道', () => {
   it('commit 后自动切块建向量：块数与 chunk_index 正确；路由停用静默缺席且提交照常', async () => {
     const llm = new FakeLLM({ respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]) } });
-    const { request, db } = createTestApp(llm);
+    const env = createTestApp(llm);
+    const { request, db } = env;
     for (const task of ['draft', 'verify', 'embed'] as const) await configureRoute(request, task);
     const book = await seedBook(request);
     const volume = await seedVolume(request, book.id);
-    await commitChapter(request, book.id, volume.id, 1);
+    await commitChapter(env, book.id, volume.id, 1);
 
     // PASS_TEXT 无空行 → 恰一块；chunk_index 从 0 连续编号，模型取路由
     expect(splitChapterBlocks(PASS_TEXT)).toHaveLength(1);
@@ -82,18 +83,19 @@ describe('T19 正文块向量：回灌管道', () => {
     await request.put('/api/settings/routes/embed', { enabled: false });
     const book2 = await seedBook(request, { title: '无路由之书' });
     const volume2 = await seedVolume(request, book2.id);
-    await commitChapter(request, book2.id, volume2.id, 1);
+    await commitChapter(env, book2.id, volume2.id, 1);
     expect(blockRows(db, book2.id)).toHaveLength(0);
     expect((await request.get(`/api/books/${book2.id}/chapters/1`)).status).toBe(200);
   });
 
   it('人工编辑正文后该章向量重灌：块数随新稿变化', async () => {
     const llm = new FakeLLM({ respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]) } });
-    const { request, db } = createTestApp(llm);
+    const env = createTestApp(llm);
+    const { request, db } = env;
     for (const task of ['draft', 'verify', 'embed'] as const) await configureRoute(request, task);
     const book = await seedBook(request);
     const volume = await seedVolume(request, book.id);
-    await commitChapter(request, book.id, volume.id, 1);
+    await commitChapter(env, book.id, volume.id, 1);
     expect(blockRows(db, book.id)).toHaveLength(1); // PASS_TEXT 单段一块
 
     // 新稿两个长段 → 两块（旧行被整章替换）
@@ -106,7 +108,8 @@ describe('T19 正文块向量：回灌管道', () => {
 
   it('书级重建：409 / 补缺失 / 换模型 stale / 幂等空转', async () => {
     const llm = new FakeLLM({ respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]) }, embed: new Error('宕机') });
-    const { request, db } = createTestApp(llm);
+    const env = createTestApp(llm);
+    const { request, db } = env;
     const book = await seedBook(request);
     const volume = await seedVolume(request, book.id);
 
@@ -114,7 +117,7 @@ describe('T19 正文块向量：回灌管道', () => {
     expect((await request.post(`/api/books/${book.id}/chapter-blocks/reindex`, {})).status).toBe(409);
 
     for (const task of ['draft', 'verify', 'embed'] as const) await configureRoute(request, task);
-    await commitChapter(request, book.id, volume.id, 1); // 提交时嵌入失败 → 静默无行
+    await commitChapter(env, book.id, volume.id, 1); // 提交时嵌入失败 → 静默无行
     expect(blockRows(db, book.id)).toHaveLength(0);
 
     // 恢复嵌入 → 重建补齐
@@ -137,11 +140,12 @@ describe('T19 正文块向量：回灌管道', () => {
 
   it('级联：删书清正文块向量；素材删除清素材向量（应用层级联回归）', async () => {
     const llm = new FakeLLM({ respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]) } });
-    const { request, db } = createTestApp(llm);
+    const env = createTestApp(llm);
+    const { request, db } = env;
     for (const task of ['draft', 'verify', 'embed'] as const) await configureRoute(request, task);
     const book = await seedBook(request);
     const volume = await seedVolume(request, book.id);
-    await commitChapter(request, book.id, volume.id, 1);
+    await commitChapter(env, book.id, volume.id, 1);
     const material = await seedMaterial(request, { type: 'setting', title: '玄铁令', content: '玄天宗信物。' });
     expect(materialRowCount(db)).toBeGreaterThan(0);
     expect(blockRows(db, book.id).length).toBeGreaterThan(0);

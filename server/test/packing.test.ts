@@ -5,6 +5,7 @@ import { draftResult, PASS_TEXT, semanticResult } from './text-fixtures';
 import {
   configureRoute,
   createTestApp,
+  generateAndWait,
   seedBook,
   seedCharacterState,
   seedChapterOutline,
@@ -408,16 +409,16 @@ describe('T9 注入视图：参数校验', () => {
 });
 
 /** 走生成流落稿前 N 章（章纲先批准；draft/verify 路由由 FakeLLM 脚本应答，同 export.test 模式） */
-async function commitChapters(request: TestEnv['request'], bookId: number, volumeId: number, count: number) {
+async function commitChapters(env: TestEnv, bookId: number, volumeId: number, count: number) {
   for (let idx = 1; idx <= count; idx++) {
-    const outline = await seedChapterOutline(request, bookId, volumeId, { title: `第${idx}章 测试` });
-    await request.post(`/api/books/${bookId}/outlines/chapters/${outline.id}/status`, { status: 'approved' });
+    const outline = await seedChapterOutline(env.request, bookId, volumeId, { title: `第${idx}章 测试` });
+    await env.request.post(`/api/books/${bookId}/outlines/chapters/${outline.id}/status`, { status: 'approved' });
   }
   for (const task of ['draft', 'verify'] as const) {
-    await configureRoute(request, task);
+    await configureRoute(env.request, task);
   }
   for (let idx = 1; idx <= count; idx++) {
-    const res = await request.post(`/api/books/${bookId}/chapters/${idx}/generate`, {});
+    const res = await generateAndWait(env, bookId, idx);
     if (res.status !== 200) throw new Error(`生成第 ${idx} 章失败：${res.status} ${JSON.stringify(res.body)}`);
   }
 }
@@ -437,10 +438,11 @@ describe('T15 前文摘要层', () => {
 
   it('带前 K 章滚动摘要：按章号降序、含章号与摘要文本', async () => {
     const llm = new FakeLLM({ respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]) } });
-    const { request } = createTestApp(llm);
+    const env = createTestApp(llm);
+    const { request } = env;
     const book = await seedBook(request);
     const volume = await seedVolume(request, book.id);
-    await commitChapters(request, book.id, volume.id, 2);
+    await commitChapters(env, book.id, volume.id, 2);
     await seedChapterOutline(request, book.id, volume.id, { title: '第3章 目标' });
 
     const res = await pack(request, book.id, 3);
@@ -457,10 +459,11 @@ describe('T15 前文摘要层', () => {
 
   it('K 默认 3：只带最近 3 章，更早的章不进层', async () => {
     const llm = new FakeLLM({ respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]) } });
-    const { request } = createTestApp(llm);
+    const env = createTestApp(llm);
+    const { request } = env;
     const book = await seedBook(request);
     const volume = await seedVolume(request, book.id);
-    await commitChapters(request, book.id, volume.id, 5);
+    await commitChapters(env, book.id, volume.id, 5);
     await seedChapterOutline(request, book.id, volume.id, { title: '第6章 目标' });
 
     const res = await pack(request, book.id, 6);
@@ -471,10 +474,11 @@ describe('T15 前文摘要层', () => {
 
   it('K 可配：调小只带 2 条，0 关闭层，超界配置 400', async () => {
     const llm = new FakeLLM({ respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]) } });
-    const { request } = createTestApp(llm);
+    const env = createTestApp(llm);
+    const { request } = env;
     const book = await seedBook(request);
     const volume = await seedVolume(request, book.id);
-    await commitChapters(request, book.id, volume.id, 5);
+    await commitChapters(env, book.id, volume.id, 5);
     await seedChapterOutline(request, book.id, volume.id, { title: '第6章 目标' });
 
     const put = (patch: Record<string, unknown>) => request.put('/api/settings/pipeline', patch);
@@ -497,14 +501,15 @@ describe('T15 前文摘要层', () => {
 
   it('前文摘要进入 draft prompt：管线 draft 调用携带层文本', async () => {
     const llm = new FakeLLM({ respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]) } });
-    const { request } = createTestApp(llm);
+    const env = createTestApp(llm);
+    const { request } = env;
     const book = await seedBook(request);
     const volume = await seedVolume(request, book.id);
-    await commitChapters(request, book.id, volume.id, 2);
+    await commitChapters(env, book.id, volume.id, 2);
     const outline = await seedChapterOutline(request, book.id, volume.id, { title: '第3章 目标' });
     await request.post(`/api/books/${book.id}/outlines/chapters/${outline.id}/status`, { status: 'approved' });
 
-    const genRes = await request.post(`/api/books/${book.id}/chapters/3/generate`, {});
+    const genRes = await generateAndWait(env, book.id, 3);
     expect(genRes.status).toBe(200);
     const draftCalls = llm.calls.filter((call) => call.task === 'draft');
     const lastDraft = draftCalls.at(-1)!.req.messages.map((message) => message.content).join('\n');

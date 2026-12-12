@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FakeLLM } from '../src/llm/fake';
 import type { EchoSearchResponse } from '../src/chapterblocks/similarity';
-import { configureRoute, createTestApp, seedBook, seedChapterOutline, seedVolume, type TestEnv } from './helpers';
+import { configureRoute, createTestApp, generateAndWait, seedBook, seedChapterOutline, seedVolume, type TestEnv } from './helpers';
 import { PASS_TEXT, draftResult, semanticResult } from './text-fixtures';
 
 /**
@@ -13,7 +13,8 @@ const UNRELATED = '二'.repeat(300);
 const chapterContent = (idx: number) => (idx === 2 ? UNRELATED : `${'一'.repeat(220)}\n\n${X}`);
 
 async function setupEchoBook(llm: FakeLLM): Promise<{ request: TestEnv['request']; bookId: number }> {
-  const { request } = createTestApp(llm);
+  const env = createTestApp(llm);
+  const { request } = env;
   const book = await seedBook(request);
   const volume = await seedVolume(request, book.id);
   for (let idx = 1; idx <= 3; idx++) {
@@ -23,8 +24,7 @@ async function setupEchoBook(llm: FakeLLM): Promise<{ request: TestEnv['request'
   for (const task of ['draft', 'verify', 'embed'] as const) await configureRoute(request, task);
   llm.script.respond = { draft: draftResult(PASS_TEXT), verify: semanticResult([]) };
   for (let idx = 1; idx <= 3; idx++) {
-    const res = await request.post(`/api/books/${book.id}/chapters/${idx}/generate`, {});
-    if (res.status !== 200) console.log('GEN_FAIL', idx, res.status, JSON.stringify(res.body).slice(0, 300));
+    const res = await generateAndWait(env, book.id, idx);
     expect(res.status).toBe(200);
     const patch = await request.patch(`/api/books/${book.id}/chapters/${idx}`, { content: chapterContent(idx) });
     if (patch.status !== 200) console.log('PATCH_FAIL', idx, patch.status, JSON.stringify(patch.body).slice(0, 300));

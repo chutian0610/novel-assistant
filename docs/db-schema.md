@@ -12,6 +12,23 @@
 | taboos | TEXT | ✓ | '' |  |
 | style_sample_ids | TEXT | ✓ | '[]' |  |
 
+## batch_runs
+
+| 列 | 类型 | NOT NULL | 默认值 | PK |
+|---|---|---|---|---|
+| id | INTEGER |  |  | ✓ |
+| book_id | INTEGER | ✓ |  |  |
+| scope | TEXT | ✓ |  |  |
+| status | TEXT | ✓ | 'running' |  |
+| target_idx | INTEGER |  |  |  |
+| current_idx | INTEGER |  |  |  |
+| stop_message | TEXT |  |  |  |
+| summary | TEXT |  |  |  |
+| created_at | TEXT | ✓ | strftime('%Y-%m-%dT%H:%M:%fZ', 'now') |  |
+| finished_at | TEXT |  |  |  |
+
+**CHECK 枚举**：`scope IN ('batch', 'single')`；`status IN ('running', 'stopping', 'done', 'interrupted')`
+
 ## book_materials
 
 | 列 | 类型 | NOT NULL | 默认值 | PK |
@@ -400,6 +417,7 @@
 
 ## 索引
 
+- `CREATE INDEX idx_batch_runs_book ON batch_runs(book_id, status)`
 - `CREATE INDEX idx_book_materials_material ON book_materials(material_id)`
 - `CREATE INDEX idx_books_updated_at ON books(updated_at DESC)`
 - `CREATE INDEX idx_chapter_outlines_volume ON chapter_outlines(volume_id)`

@@ -1,15 +1,19 @@
 import { expect, it } from 'vitest';
 import { FakeLLM } from '../src/llm/fake';
+import type { FakeLLMScript } from '../src/llm/fake';
 import { draftResult, PASS_TEXT, semanticResult } from './text-fixtures';
+import type { ChatRequest, ChatResult, TaskType } from '../src/llm/types';
 import {
+  batchAndWait,
   configureRoute,
   createTestApp,
+  generateAndWait,
   seedBook,
   seedChapterOutline,
   seedRelation,
   seedVolume,
+  waitSettled,
 } from './helpers';
-import type { ChatResult } from '../src/llm/types';
 
 /** 回灌夹具：证据均为 PASS_TEXT 子串 */
 const EXTRACT_PAYLOAD = {
@@ -53,9 +57,53 @@ async function setConfig(
   return request.put('/api/settings/pipeline', patch);
 }
 
-/** 发起全自动连跑 */
+/** 发起全自动连跑（#67 异步任务：202 发起，等收尾还原同步契约） */
 async function batch(env: ReturnType<typeof createTestApp>, bookId: number) {
-  return env.request.post(`/api/books/${bookId}/chapters/batch-generate`, {});
+  return batchAndWait(env, bookId);
+}
+
+/** 门控 FakeLLM：第 N 次 draft 调用挂起，release() 放行（优雅停/互斥的确定性测试） */
+class GatedFakeLLM extends FakeLLM {
+  private startedDrafts = 0;
+  private gate: Promise<void> | null = null;
+  private releaseGate: (() => void) | null = null;
+
+  constructor(script: FakeLLMScript, private readonly gateOnDraftCall: number) {
+    super(script);
+  }
+
+  async complete(task: TaskType, req: ChatRequest): Promise<ChatResult> {
+    if (task === 'draft') {
+      // 先计数再门控：被门挂起的调用尚未进 calls（super 记录在放行后）
+      this.startedDrafts += 1;
+      const isGatedCall = this.startedDrafts === this.gateOnDraftCall;
+      if (isGatedCall && this.gate === null) {
+        this.gate = new Promise<void>((resolve) => {
+          this.releaseGate = resolve;
+        });
+      }
+      if (isGatedCall && this.gate !== null) await this.gate;
+    }
+    return super.complete(task, req);
+  }
+
+  release(): void {
+    this.releaseGate?.();
+  }
+
+  /** 已启动（含被门挂起中）的 draft 调用数 */
+  get draftCalls(): number {
+    return this.startedDrafts;
+  }
+}
+
+/** 等到第 N 次 draft 调用出现（进入门），轮询兜底异步边界 */
+async function waitForDraftCalls(llm: GatedFakeLLM, count: number) {
+  const deadline = Date.now() + 2000;
+  while (llm.draftCalls < count && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(llm.draftCalls).toBe(count);
 }
 
 async function queue(env: ReturnType<typeof createTestApp>, bookId: number) {
@@ -110,7 +158,7 @@ it('全自动连跑至上限自动暂停待审', async () => {
 
   const res = await batch(env, bookId);
   expect(res.status).toBe(200);
-  expect(res.body.completed.map((item: { idx: number }) => item.idx)).toEqual([1, 2, 3]);
+  expect(res.body.completedIdx).toEqual([1, 2, 3]);
   expect(res.body.stopped).toMatchObject({ reason: 'limit', idx: null });
   expect(res.body.stopped.message).toContain('上限');
   expect(res.body.nextIdx).toBe(4);
@@ -133,7 +181,7 @@ it('全自动连跑至上限自动暂停待审', async () => {
     extract: extractResult(EXTRACT_PAYLOAD),
   };
   const second = await batch(env, bookId);
-  expect(second.body.completed.map((item: { idx: number }) => item.idx)).toEqual([4]);
+  expect(second.body.completedIdx).toEqual([4]);
   expect(second.body.nextIdx).toBe(5);
   expect(llm.calls.filter((call) => call.task === 'draft')).toHaveLength(4); // 只补第 4 章
 });
@@ -151,7 +199,7 @@ it('挂起章节阻塞后续，处理后再次连跑可恢复', async () => {
 
   const res = await batch(env, bookId);
   expect(res.status).toBe(200);
-  expect(res.body.completed.map((item: { idx: number }) => item.idx)).toEqual([1]);
+  expect(res.body.completedIdx).toEqual([1]);
   expect(res.body.stopped).toMatchObject({ reason: 'suspended', idx: 2 });
   expect(res.body.stopped.message).toContain('挂起');
   expect(res.body.nextIdx).toBe(2);
@@ -182,7 +230,7 @@ it('挂起章节阻塞后续，处理后再次连跑可恢复', async () => {
     extract: extractResult(EXTRACT_PAYLOAD),
   };
   const second = await batch(env, bookId);
-  expect(second.body.completed.map((item: { idx: number }) => item.idx)).toEqual([3]);
+  expect(second.body.completedIdx).toEqual([3]);
   // 本用例只有 3 条章纲：第 3 章完成后即前置停止（章纲用尽）
   expect(second.body.stopped).toMatchObject({ reason: 'precondition', idx: 4 });
 });
@@ -226,7 +274,7 @@ it('阶段失败停止连跑并暴露错误', async () => {
 
   const res = await batch(env, bookId);
   expect(res.status).toBe(200);
-  expect(res.body.completed.map((item: { idx: number }) => item.idx)).toEqual([1]);
+  expect(res.body.completedIdx).toEqual([1]);
   expect(res.body.stopped).toMatchObject({ reason: 'error', idx: 2 });
   expect(res.body.stopped.message).toContain('连接超时');
   expect(res.body.nextIdx).toBe(2);
@@ -244,7 +292,7 @@ it('章纲用尽即前置停止（无已批准章纲）', async () => {
 
   const res = await batch(env, bookId);
   expect(res.status).toBe(200);
-  expect(res.body.completed.map((item: { idx: number }) => item.idx)).toEqual([1, 2]);
+  expect(res.body.completedIdx).toEqual([1, 2]);
   expect(res.body.stopped).toMatchObject({ reason: 'precondition', idx: 3 });
   expect(res.body.stopped.message).toContain('章纲');
 });
@@ -259,7 +307,114 @@ it('全部章纲已提交时连跑空转返回提示', async () => {
 
   const second = await batch(env, bookId);
   expect(second.status).toBe(200);
-  expect(second.body.completed).toEqual([]);
+  expect(second.body.completedIdx).toEqual([]);
   expect(second.body.stopped).toMatchObject({ reason: 'none', idx: null });
   expect(second.body.stopped.message).toContain('没有待生成');
+});
+
+// ---------- 异步任务模型（#67） ----------
+
+it('连跑改异步：202 返回任务 id，收尾后 summary 落汇总卡数据（#67）', async () => {
+  const llm = new FakeLLM({
+    respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]), extract: extractResult(EXTRACT_PAYLOAD) },
+  });
+  const { env, bookId } = await seedBatchBook(llm, 2);
+  await setConfig(env.request, { mode: 'auto', autoRunLimit: 2 });
+
+  const post = await env.request.post(`/api/books/${bookId}/chapters/batch-generate`, {});
+  expect(post.status).toBe(202);
+  expect(post.body.runId).toBeGreaterThan(0);
+
+  const done = await waitSettled(env, bookId);
+  expect(done.status).toBe('done');
+  expect(done.scope).toBe('batch');
+  expect(done.summary.completedIdx).toEqual([1, 2]);
+  expect(done.summary.charCount).toBeGreaterThan(0);
+  expect(done.summary.suspensions).toBe(0);
+  expect(done.summary.elapsedMs).toBeGreaterThanOrEqual(0);
+  expect(done.summary.stopped).toMatchObject({ reason: 'limit', idx: null });
+
+  // GET batch-run 读回同一份汇总（轮询端点）
+  const res = await env.request.get(`/api/books/${bookId}/batch-run`);
+  expect(res.status).toBe(200);
+  expect(res.body.run.status).toBe('done');
+  expect(res.body.run.summary.stopped).toMatchObject({ reason: 'limit' });
+});
+
+it('优雅停：不再开新章，当前章跑完正常提交（#67）', async () => {
+  const llm = new GatedFakeLLM(
+    { respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]), extract: extractResult(EXTRACT_PAYLOAD) } },
+    2
+  );
+  const { env, bookId } = await seedBatchBook(llm, 5);
+  await setConfig(env.request, { mode: 'auto', autoRunLimit: 5 });
+
+  const post = await env.request.post(`/api/books/${bookId}/chapters/batch-generate`, {});
+  expect(post.status).toBe(202);
+  await waitForDraftCalls(llm, 2); // 第 2 章 draft 已进入门
+
+  const stop = await env.request.post(`/api/books/${bookId}/batch-run/stop`, {});
+  expect(stop.status).toBe(200);
+  expect(stop.body.status).toBe('stopping');
+
+  llm.release();
+  const done = await waitSettled(env, bookId);
+  expect(done.status).toBe('done');
+  expect(done.summary.stopped).toMatchObject({ reason: 'stopped', idx: null });
+  expect(done.summary.stopped.message).toContain('人工停止');
+  expect(done.summary.completedIdx).toEqual([1, 2]); // 停止时在跑的第 2 章跑完 commit 并计入，第 3 章不开
+  // 第 2 章 commit 完整落盘（无半成品），第 3 章未启动
+  expect(env.db.prepare('SELECT COUNT(*) AS count FROM chapters').get()).toMatchObject({ count: 2 });
+  expect(env.db.prepare('SELECT status FROM pipeline_runs WHERE idx = 3').get()).toBeUndefined();
+});
+
+it('活跃任务互斥：任务进行中，batch 与单章 generate 都 409（#67）', async () => {
+  const llm = new GatedFakeLLM(
+    { respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]), extract: extractResult(EXTRACT_PAYLOAD) } },
+    1
+  );
+  const { env, bookId } = await seedBatchBook(llm, 3);
+  await setConfig(env.request, { mode: 'auto', autoRunLimit: 5 });
+
+  const post = await env.request.post(`/api/books/${bookId}/chapters/batch-generate`, {});
+  expect(post.status).toBe(202);
+  await waitForDraftCalls(llm, 1);
+
+  const secondBatch = await env.request.post(`/api/books/${bookId}/chapters/batch-generate`, {});
+  expect(secondBatch.status).toBe(409);
+  expect(JSON.stringify(secondBatch.body)).toContain('已有生成任务');
+
+  const single = await env.request.post(`/api/books/${bookId}/chapters/2/generate`, {});
+  expect(single.status).toBe(409);
+  expect(JSON.stringify(single.body)).toContain('已有生成任务');
+
+  llm.release();
+  await waitSettled(env, bookId);
+});
+
+it('进程重启的孤儿任务行：GET 轮询时惰性标 interrupted（#67）', async () => {
+  const llm = new FakeLLM({ respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]), extract: extractResult(EXTRACT_PAYLOAD) } });
+  const { env, bookId } = await seedBatchBook(llm, 2);
+  env.db.prepare("INSERT INTO batch_runs (book_id, scope, status) VALUES (?, 'batch', 'running')").run(bookId);
+
+  const res = await env.request.get(`/api/books/${bookId}/batch-run`);
+  expect(res.status).toBe(200);
+  expect(res.body.run.status).toBe('interrupted');
+  expect(res.body.run.stopMessage).toContain('进程重启');
+  expect(res.body.run.summary).toBeNull();
+});
+
+it('单章生成走同一任务模型：202 发起、收尾 done 且落 summary（#67）', async () => {
+  const llm = new FakeLLM({
+    respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]), extract: extractResult(EXTRACT_PAYLOAD) },
+  });
+  const { env, bookId } = await seedBatchBook(llm, 2);
+
+  const post = await env.request.post(`/api/books/${bookId}/chapters/1/generate`, {});
+  expect(post.status).toBe(202);
+  const done = await waitSettled(env, bookId);
+  expect(done.scope).toBe('single');
+  expect(done.summary.completedIdx).toEqual([1]);
+  expect(done.summary.stopped).toMatchObject({ reason: 'none' });
+  expect(env.db.prepare('SELECT COUNT(*) AS count FROM chapters').get()).toMatchObject({ count: 1 });
 });
