@@ -17,6 +17,8 @@ import { resolveRoute } from '../llm/resolver';
 import { parseLooseJson } from '../llm/parse';
 import { STRUCTURED_MAX_TOKENS, VERIFY_MAX_TOKENS, type ChatMessage, type LLMProvider } from '../llm/types';
 import { PackingRangeError } from '../packing/pack';
+import { getPipelineConfig } from './config';
+import { autoResolveDetectionItem } from './verdict-log';
 import {
   advanceRun,
   commitChapterRun,
@@ -355,10 +357,20 @@ async function runGate(
     if (currentRound.some((item) => item.status === 'pending')) return 'suspended';
     if (currentRound.length === 0) {
       createDetectionItems(db, bookId, idx, detection, run.fixRounds);
-      advanceRun(db, bookId, idx, { stage: 'fix', status: 'suspended', attempts: run.attempts, error: null });
-      return 'suspended';
+      // #70 D4：auto 预设（挂机连跑）按 V4 裁决分类学自动放行检测类——统计特征误报为主，
+      // 每次都打断作者反而训练「无脑点忽略」；闸门内直接消化不留队，语义闸门照常。
+      // 协作预设（作者在场）维持挂起人工裁决；裁决留痕沿 batch-verdicts JSON。
+      if (getPipelineConfig(db).mode === 'auto') {
+        const created = listSuspensions(db, bookId, { idx }).filter(
+          (item) => item.source === 'detection' && item.round === run.fixRounds && item.status === 'pending'
+        );
+        for (const item of created) autoResolveDetectionItem(db, bookId, idx, item);
+      } else {
+        advanceRun(db, bookId, idx, { stage: 'fix', status: 'suspended', attempts: run.attempts, error: null });
+        return 'suspended';
+      }
     }
-    // 当前轮全部裁决（ignore/fact）→ 人工放行
+    // 当前轮全部裁决（ignore/fact）→ 人工放行（auto 模式：刚被自动放行，同样走此处落空）
   }
 
   // 语义闸门：冲突项按 quote 对账，有 pending 即挂起
@@ -568,7 +580,7 @@ export async function rewriteFromSuspension(
   }
 }
 
-/** 挂起项裁决：落决议；若该书该章已无 pending 且 run 挂起中 → 续跑闸门（可能直接 commit） */
+/** 挂起项裁决：落决议；该章 pending 清零且挂起中 → 续跑闸门（可能直接 commit） */
 export async function resolveFromSuspension(
   db: DB,
   llm: LLMProvider,
@@ -578,6 +590,18 @@ export async function resolveFromSuspension(
   resolution: 'ignore' | 'fact'
 ): Promise<void> {
   resolveSuspension(db, bookId, idx, item.id, resolution);
+  await continueFromSuspensions(db, llm, bookId, idx);
+}
+
+/** 续跑原语（D4 批量裁决共用）：决议已全部落库后按章调用一次——挂起中且 pending=0
+ *  则推回闸门（fix/verify/可能多轮）直至 commit 或再挂起。批量场景先逐条 resolveSuspension
+ *  再按章调用本函数，避免首条裁决触发续跑导致同章后续条目 409。 */
+export async function continueFromSuspensions(
+  db: DB,
+  llm: LLMProvider,
+  bookId: number,
+  idx: number
+): Promise<void> {
   const run = requireRun(db, bookId, idx);
   if (run.status === 'suspended' && countPendingSuspensions(db, bookId, idx) === 0) {
     advanceRun(db, bookId, idx, { stage: 'fix', status: 'running', attempts: run.attempts, error: null });

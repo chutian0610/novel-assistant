@@ -724,6 +724,8 @@ export interface BatchRunSummary {
   charCount: number;
   /** 结束时本书待裁决挂起数 */
   suspensions: number;
+  /** 任务窗口内自动放行的检测类挂起数（auto 预设闸门消化） */
+  autoResolved: number;
   elapsedMs: number;
 }
 

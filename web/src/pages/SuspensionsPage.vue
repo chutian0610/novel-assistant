@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
-import type { Suspension, SuspensionActionResult, SuspensionListResponse } from '../types';
+import type { Suspension, SuspensionListResponse } from '../types';
 import { SUSPENSION_RESOLUTION_LABELS, SUSPENSION_SOURCE_LABELS } from '../types';
 
 const route = useRoute();
@@ -13,11 +13,108 @@ const loading = ref(true);
 const loadError = ref<string | null>(null);
 const actionError = ref<string | null>(null);
 const actingId = ref<number | null>(null);
-/** 最近一次动作的结果提示（如「重写后复检达标，已提交」） */
+/** 最近一次动作的结果提示（如「重写后复检达标，已提交」「批量放行 N 条」） */
 const lastAction = ref<string | null>(null);
 
 const pending = computed(() => items.value.filter((item) => item.status === 'pending'));
 const resolved = computed(() => items.value.filter((item) => item.status === 'resolved'));
+
+// ---------- 审批收件箱（D4 #70）：按章分组 + 勾选批量 ----------
+
+/** 待裁决按章分组（章号升序）；组默认展开 */
+const pendingGroups = computed(() => {
+  const map = new Map<number, Suspension[]>();
+  for (const item of pending.value) {
+    const list = map.get(item.idx) ?? [];
+    list.push(item);
+    map.set(item.idx, list);
+  }
+  return [...map.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([idx, groupItems]) => ({ idx, items: groupItems }));
+});
+
+/** 已处理按章归并折叠（只折叠不删数据）；组内最近处理时间 */
+const resolvedGroups = computed(() => {
+  const map = new Map<number, Suspension[]>();
+  for (const item of resolved.value) {
+    const list = map.get(item.idx) ?? [];
+    list.push(item);
+    map.set(item.idx, list);
+  }
+  return [...map.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([idx, groupItems]) => ({
+      idx,
+      items: groupItems,
+      latest: groupItems.map((item) => item.updatedAt).sort().at(-1) ?? '',
+    }));
+});
+
+const checked = ref<Set<number>>(new Set());
+const checkedItems = computed(() => pending.value.filter((item) => checked.value.has(item.id)));
+const semanticCheckedCount = computed(() => checkedItems.value.filter((item) => item.source === 'semantic').length);
+
+function toggleChecked(item: Suspension) {
+  const next = new Set(checked.value);
+  if (next.has(item.id)) next.delete(item.id);
+  else next.add(item.id);
+  checked.value = next;
+}
+
+function toggleGroup(items: Suspension[]) {
+  const allOn = items.every((item) => checked.value.has(item.id));
+  const next = new Set(checked.value);
+  for (const item of items) {
+    if (allOn) next.delete(item.id);
+    else next.add(item.id);
+  }
+  checked.value = next;
+}
+
+function groupCheckedCount(items: Suspension[]): number {
+  return items.filter((item) => checked.value.has(item.id)).length;
+}
+
+// ---------- 批量确认模态（站内自定义模态写法；semantic 批量前强制证据摘要 + 确认） ----------
+
+const batchModal = ref<{ resolution: 'ignore' | 'fact' } | null>(null);
+const batchActing = ref(false);
+
+function openBatch(resolution: 'ignore' | 'fact') {
+  if (checkedItems.value.length === 0 || actingId.value !== null || batchActing.value) return;
+  batchModal.value = { resolution };
+}
+
+async function confirmBatch() {
+  if (!batchModal.value) return;
+  batchActing.value = true;
+  actionError.value = null;
+  lastAction.value = null;
+  try {
+    const result = await api.post<{ resolved: number; errors: Array<{ idx: number; sid: number; error: string }>; chapters: Array<{ idx: number }> }>(
+      `/api/books/${bookId.value}/suspensions/resolve-batch`,
+      {
+        items: checkedItems.value.map((item) => ({ idx: item.idx, sid: item.id })),
+        resolution: batchModal.value.resolution,
+      }
+    );
+    const verb = batchModal.value.resolution === 'ignore' ? '忽略放行' : '修正事实';
+    lastAction.value =
+      `批量${verb}：${result.resolved} 条已处理` +
+      (result.errors.length > 0 ? `，${result.errors.length} 条跳过（已处理或状态变化）` : '') +
+      (result.chapters.length > 0 ? `；涉及第 ${result.chapters.map((chapter) => chapter.idx).join('、')} 章` : '');
+    batchModal.value = null;
+    checked.value = new Set();
+    await load();
+  } catch (cause) {
+    actionError.value = errorMessage(cause);
+  } finally {
+    batchActing.value = false;
+  }
+}
+
+// ---------- 单条动作 ----------
 
 function formatTime(raw: string): string {
   return raw.replace('T', ' ').slice(0, 16);
@@ -25,6 +122,28 @@ function formatTime(raw: string): string {
 
 function detailSentences(item: Suspension): string[] {
   return item.detail.sentences ?? [];
+}
+
+async function act(item: Suspension, action: 'rewrite' | 'ignore' | 'fact') {
+  if (actingId.value !== null) return;
+  if (action !== 'rewrite' && !window.confirm(`确认${action === 'ignore' ? '忽略放行' : '按修正事实处理'}「${item.title}」？全部挂起项处理完后该章会自动提交。`)) return;
+  actingId.value = item.id;
+  actionError.value = null;
+  lastAction.value = null;
+  try {
+    const url = `/api/books/${bookId.value}/chapters/${item.idx}/suspensions/${item.id}/${action}`;
+    const result = await api.post<{ run: { status: string } | null }>(url, action === 'rewrite' ? {} : { resolution: action });
+    await load();
+    if (result.run?.status === 'done') {
+      lastAction.value = `第 ${item.idx} 章已过闸并提交（${SUSPENSION_RESOLUTION_LABELS[action === 'rewrite' ? 'rewrite' : action]}）`;
+    } else if (action === 'rewrite') {
+      lastAction.value = `第 ${item.idx} 章重写后复检仍未过闸，已生成新的挂起项`;
+    }
+  } catch (cause) {
+    actionError.value = errorMessage(cause);
+  } finally {
+    actingId.value = null;
+  }
 }
 
 async function load() {
@@ -38,35 +157,13 @@ async function load() {
   loadError.value = null;
   try {
     items.value = (await api.get<SuspensionListResponse>(`/api/books/${id}/suspensions`)).items;
+    // 清掉已不存在的勾选
+    const alive = new Set(items.value.map((item) => item.id));
+    checked.value = new Set([...checked.value].filter((id) => alive.has(id)));
   } catch (cause) {
     loadError.value = errorMessage(cause);
   } finally {
     loading.value = false;
-  }
-}
-
-async function act(item: Suspension, action: 'rewrite' | 'ignore' | 'fact') {
-  if (actingId.value !== null) return;
-  if (action !== 'rewrite' && !window.confirm(`确认${action === 'ignore' ? '忽略放行' : '按修正事实处理'}「${item.title}」？全部挂起项处理完后该章会自动提交。`)) return;
-  actingId.value = item.id;
-  actionError.value = null;
-  lastAction.value = null;
-  try {
-    const url = `/api/books/${bookId.value}/chapters/${item.idx}/suspensions/${item.id}/${action}`;
-    const result = await api.post<SuspensionActionResult>(
-      url,
-      action === 'rewrite' ? {} : { resolution: action }
-    );
-    await load();
-    if (result.run?.status === 'done') {
-      lastAction.value = `第 ${item.idx} 章已过闸并提交（${SUSPENSION_RESOLUTION_LABELS[action === 'rewrite' ? 'rewrite' : action]}）`;
-    } else if (action === 'rewrite') {
-      lastAction.value = `第 ${item.idx} 章重写后复检仍未过闸，已生成新的挂起项`;
-    }
-  } catch (cause) {
-    actionError.value = errorMessage(cause);
-  } finally {
-    actingId.value = null;
   }
 }
 
@@ -81,8 +178,8 @@ onMounted(load);
       <RouterLink :to="`/books/${bookId}`" class="muted small">← 返回书详情</RouterLink>
       <h1>挂起队列<template v-if="pending.length">（{{ pending.length }} 项待处理）</template></h1>
       <p class="page-sub">
-        fix 定向重写默认 2 轮后仍不达标，或语义核查发现与事实库矛盾时，章节挂起等待人工裁决。
-        一键处理：定向重写（改一轮后复检）、忽略放行、修正事实；全部处理完该章自动提交。
+        挂起是 AI 向作者提交的审批请求，不是错误。按章分组处理：勾选后批量「忽略放行 / 修正事实」，
+        或逐条看证据裁决；全部处理完该章自动提交，之后到跑批仪表盘「继续连跑」。
       </p>
     </header>
 
@@ -95,34 +192,62 @@ onMounted(load);
       <section class="panel">
         <div class="panel-head">
           <h2>待处理（{{ pending.length }}）</h2>
-          <RouterLink :to="`/books/${bookId}/metrics`" class="btn btn-ghost small">检测报告</RouterLink>
-        </div>
-        <div v-if="pending.length === 0" class="empty muted">队列为空：没有等待裁决的章节。</div>
-        <div v-else class="writing-list">
-          <div v-for="item in pending" :key="item.id" class="suspension-card">
-            <div class="suspension-head">
-              <span class="chip chip-static" :class="{ 'writing-chip-failed': item.source === 'detection' }">
-                {{ SUSPENSION_SOURCE_LABELS[item.source] }}
-              </span>
-              <strong>第{{ item.idx }}章 · {{ item.title }}</strong>
-              <span class="muted small">第 {{ item.round }} 轮 · {{ formatTime(item.createdAt) }}</span>
-            </div>
-            <p class="muted small suspension-reason">{{ item.reason }}</p>
-            <ul v-if="detailSentences(item).length > 0" class="suspension-evidence">
-              <li v-for="(sentence, index) in detailSentences(item)" :key="index">{{ sentence }}</li>
-            </ul>
-            <p v-if="item.detail.quote" class="suspension-evidence">
-              「{{ item.detail.quote }}」<span class="muted small">（{{ item.detail.explanation }}{{ item.detail.factHint ? ` · 相关事实：${item.detail.factHint}` : '' }}）</span>
-            </p>
-            <div class="suspension-actions">
-              <button class="btn btn-primary" type="button" :disabled="actingId !== null" @click="act(item, 'rewrite')">
-                {{ actingId === item.id ? '重写复检中……' : '定向重写' }}
-              </button>
-              <button class="btn" type="button" :disabled="actingId !== null" @click="act(item, 'ignore')">忽略放行</button>
-              <button class="btn" type="button" :disabled="actingId !== null" @click="act(item, 'fact')">修正事实</button>
-              <RouterLink :to="`/books/${bookId}/facts`" class="btn btn-ghost small">去事实面板</RouterLink>
-            </div>
+          <div class="panel-head-actions">
+            <span class="muted small">已选 {{ checkedItems.length }} 条<template v-if="semanticCheckedCount">（含事实矛盾 {{ semanticCheckedCount }} 条）</template></span>
+            <button class="btn" type="button" :disabled="checkedItems.length === 0 || actingId !== null || batchActing" @click="openBatch('ignore')">批量忽略放行</button>
+            <button class="btn" type="button" :disabled="checkedItems.length === 0 || actingId !== null || batchActing" @click="openBatch('fact')">批量修正事实</button>
+            <RouterLink :to="`/books/${bookId}/facts`" class="btn btn-ghost small">去事实面板</RouterLink>
+            <RouterLink :to="`/books/${bookId}/metrics`" class="btn btn-ghost small">检测报告</RouterLink>
           </div>
+        </div>
+        <div v-if="pending.length === 0" class="empty muted">收件箱为空：没有等待裁决的章节。</div>
+        <div v-else class="suspension-groups">
+          <details v-for="group in pendingGroups" :key="group.idx" class="suspension-group" open>
+            <summary class="suspension-group-head">
+              <label class="suspension-group-check" @click.stop>
+                <input
+                  type="checkbox"
+                  :checked="groupCheckedCount(group.items) === group.items.length"
+                  @change="toggleGroup(group.items)"
+                />
+              </label>
+              <strong>第{{ group.idx }}章 · {{ group.items.length }} 条待裁决</strong>
+              <RouterLink :to="`/books/${bookId}/writing?chapter=${group.idx}`" class="muted small">看本章正文 ↗</RouterLink>
+            </summary>
+            <div class="suspension-group-body">
+              <div v-for="item in group.items" :key="item.id" class="suspension-card" :class="item.source">
+                <div class="suspension-head">
+                  <label class="suspension-check">
+                    <input type="checkbox" :checked="checked.has(item.id)" @change="toggleChecked(item)" />
+                  </label>
+                  <span class="chip chip-static" :class="item.source === 'semantic' ? 'suspension-chip-warn' : 'suspension-chip-neutral'">
+                    {{ SUSPENSION_SOURCE_LABELS[item.source] }}
+                  </span>
+                  <strong>{{ item.title }}</strong>
+                  <span class="muted small">第 {{ item.round }} 轮 · {{ formatTime(item.createdAt) }}</span>
+                </div>
+                <p class="muted small suspension-reason">{{ item.reason }}</p>
+                <template v-if="detailSentences(item).length > 0">
+                  <p class="muted small">
+                    命中句（<RouterLink :to="`/books/${bookId}/writing?chapter=${item.idx}`" class="muted">第 {{ item.idx }} 章 ↗</RouterLink>）：
+                  </p>
+                  <ul class="suspension-evidence">
+                    <li v-for="(sentence, index) in detailSentences(item)" :key="index">¶{{ index + 1 }} {{ sentence }}</li>
+                  </ul>
+                </template>
+                <p v-if="item.detail.quote" class="suspension-evidence">
+                  「{{ item.detail.quote }}」<span class="muted small">（{{ item.detail.explanation }}{{ item.detail.factHint ? ` · 相关事实：${item.detail.factHint}` : '' }}）</span>
+                </p>
+                <div class="suspension-actions">
+                  <button class="btn btn-primary" type="button" :disabled="actingId !== null" @click="act(item, 'rewrite')">
+                    {{ actingId === item.id ? '重写复检中……' : '定向重写' }}
+                  </button>
+                  <button class="btn" type="button" :disabled="actingId !== null" @click="act(item, 'ignore')">忽略放行</button>
+                  <button class="btn" type="button" :disabled="actingId !== null" @click="act(item, 'fact')">修正事实</button>
+                </div>
+              </div>
+            </div>
+          </details>
         </div>
       </section>
 
@@ -130,16 +255,55 @@ onMounted(load);
         <div class="panel-head">
           <h2>已处理（{{ resolved.length }}）</h2>
         </div>
-        <div class="writing-list">
-          <div v-for="item in resolved" :key="item.id" class="writing-row writing-row-static">
-            <span class="chip chip-static">{{ SUSPENSION_SOURCE_LABELS[item.source] }}</span>
-            <span>第{{ item.idx }}章 · {{ item.title }}</span>
-            <span class="muted small">
-              {{ item.resolution ? SUSPENSION_RESOLUTION_LABELS[item.resolution] : '' }} · {{ formatTime(item.updatedAt) }}
-            </span>
-          </div>
+        <div class="suspension-groups">
+          <details v-for="group in resolvedGroups" :key="group.idx" class="suspension-group">
+            <summary class="suspension-group-head muted">
+              <strong>第{{ group.idx }}章 · {{ group.items.length }} 条已处理</strong>
+              <span class="muted small">最近 {{ formatTime(group.latest) }}</span>
+            </summary>
+            <div class="suspension-group-body">
+              <div v-for="item in group.items" :key="item.id" class="writing-row writing-row-static">
+                <span class="chip chip-static" :class="item.source === 'semantic' ? 'suspension-chip-warn' : 'suspension-chip-neutral'">
+                  {{ SUSPENSION_SOURCE_LABELS[item.source] }}
+                </span>
+                <span>{{ item.title }}</span>
+                <span class="muted small">
+                  {{ item.resolution ? SUSPENSION_RESOLUTION_LABELS[item.resolution] : '' }} · {{ formatTime(item.updatedAt) }}
+                </span>
+              </div>
+            </div>
+          </details>
         </div>
       </section>
+
+      <!-- 批量确认模态：semantic 批量前按章证据摘要 + 明确确认 -->
+      <div v-if="batchModal" class="modal-overlay" @click.self="batchModal = null">
+        <div class="modal-panel">
+          <div class="panel-head">
+            <h3>批量{{ batchModal.resolution === 'ignore' ? '忽略放行' : '修正事实' }}</h3>
+            <button class="btn btn-ghost" type="button" @click="batchModal = null">关闭</button>
+          </div>
+          <p>
+            将处理 <strong>{{ checkedItems.length }}</strong> 条挂起项，涉及
+            第 <strong>{{ [...new Set(checkedItems.map((item) => item.idx))].sort((a, b) => a - b).join('、') }}</strong> 章；
+            处理完的章会自动过闸提交。
+          </p>
+          <p v-if="semanticCheckedCount" class="error-text">
+            含 <strong>事实矛盾 {{ semanticCheckedCount }} 条</strong>：批量处理将跳过逐条阅读证据，请确认已了解各章矛盾内容。
+          </p>
+          <ul class="suspension-evidence">
+            <li v-for="item in checkedItems" :key="item.id">
+              第{{ item.idx }}章 · {{ item.title }}（{{ SUSPENSION_SOURCE_LABELS[item.source] }}）
+            </li>
+          </ul>
+          <div class="modal-actions">
+            <button class="btn" type="button" :disabled="batchActing" @click="batchModal = null">取消</button>
+            <button class="btn btn-primary" type="button" :disabled="batchActing" @click="confirmBatch">
+              {{ batchActing ? '处理中……' : `确认批量处理 ${checkedItems.length} 条` }}
+            </button>
+          </div>
+        </div>
+      </div>
     </template>
   </div>
 </template>

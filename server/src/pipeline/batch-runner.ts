@@ -36,6 +36,8 @@ export interface BatchTaskSummary {
   charCount: number;
   /** 结束时本书待裁决挂起数（汇总卡直达挂起页用） */
   suspensions: number;
+  /** 任务窗口内自动放行的检测类挂起数（auto 预设闸门消化，汇总卡可见性用） */
+  autoResolved: number;
   elapsedMs: number;
 }
 
@@ -134,6 +136,7 @@ function errorStopSummary(
     nextIdx: idx,
     charCount: 0,
     suspensions: pendingSuspensions(db, bookId),
+    autoResolved: 0,
     elapsedMs: Date.now() - startedAt,
   };
 }
@@ -143,6 +146,18 @@ function pendingSuspensions(db: DB, bookId: number): number {
     db.prepare("SELECT COUNT(*) AS count FROM pipeline_suspensions WHERE book_id = ? AND status = 'pending'").get(bookId) as {
       count: number;
     }
+  ).count;
+}
+
+/** 任务窗口内被闸门自动放行的检测类挂起数（忽略裁决 = auto 模式闸门消费的特征） */
+function autoResolvedCount(db: DB, bookId: number, sinceIso: string): number {
+  return (
+    db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM pipeline_suspensions
+         WHERE book_id = ? AND source = 'detection' AND status = 'resolved' AND resolution = 'ignore' AND updated_at >= ?`
+      )
+      .get(bookId, sinceIso) as { count: number }
   ).count;
 }
 
@@ -158,6 +173,7 @@ function toSummary(
     nextIdx: result.nextIdx,
     charCount: result.completed.reduce((sum, item) => sum + item.chapter.content.length, 0),
     suspensions: pendingSuspensions(db, bookId),
+    autoResolved: autoResolvedCount(db, bookId, new Date(startedAt).toISOString()),
     elapsedMs: Date.now() - startedAt,
   };
 }
