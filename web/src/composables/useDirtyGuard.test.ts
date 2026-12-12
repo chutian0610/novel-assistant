@@ -43,4 +43,15 @@ describe('useDirtyGuard', () => {
     await expect(guard.confirmLeave()).resolves.toBe(true);
     expect(guard.visible.value).toBe(false);
   });
+
+  it('询问进行中重复调用复用同一 Promise，一次裁决全部放行', async () => {
+    const guard = useDirtyGuard(() => true);
+    const first = guard.confirmLeave();
+    const second = guard.confirmLeave();
+    expect(guard.visible.value).toBe(true);
+    guard.settle(true);
+    await expect(first).resolves.toBe(true);
+    await expect(second).resolves.toBe(true);
+    expect(guard.visible.value).toBe(false);
+  });
 });

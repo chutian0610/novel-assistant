@@ -145,6 +145,9 @@ function queueStatusClass(item: QueueItem): string {
 /** 全自动连跑：从第一个未完成章连续生成至上限（挂起/失败即停，断点已落盘） */
 async function runBatch() {
   if (batchRunning.value) return;
+  // 完成后会定位到最后一章；dirty 先确认丢弃，避免收尾覆盖丢稿
+  if (!(await confirmLeave())) return;
+  discardDirty();
   batchRunning.value = true;
   generateError.value = null;
   try {
@@ -166,8 +169,6 @@ async function runBatch() {
 }
 
 async function select(idx: number) {
-  // 章节列表、echo 点击、批量结束后定位都走这里；dirty 时先过守卫
-  if (!(await confirmLeave())) return;
   actionError.value = null;
   try {
     detail.value = await api.get<ChapterDetail>(`/api/books/${bookId.value}/chapters/${idx}`);
@@ -180,8 +181,24 @@ async function select(idx: number) {
   }
 }
 
+/**
+ * 用户发起的切章（章节列表/echo 点击）：dirty 先过守卫，再由 select 覆盖缓冲即丢弃。
+ * 程序内定位（生成/连跑完成后的跳转）不经此——入口已确认并 discard，无需二次询问。
+ */
+async function openChapter(idx: number) {
+  if (await confirmLeave()) await select(idx);
+}
+
+/** 显式丢弃未保存修改：生成/连跑/回退等动作入口确认后调用，保证收尾定位跳转时 buffer 干净 */
+function discardDirty() {
+  if (detail.value !== null) editorContent.value = detail.value.chapter.content;
+}
+
 async function generate() {
   if (newChapterIdx.value === null || generating.value) return;
+  // 完成后会定位到新章；dirty 先确认丢弃，避免收尾覆盖丢稿
+  if (!(await confirmLeave())) return;
+  discardDirty();
   generating.value = true;
   generateError.value = null;
   try {
@@ -227,7 +244,9 @@ async function saveEdit() {
 async function revert(snapshotId: number) {
   if (detail.value === null) return;
   const snapshot = detail.value.snapshots.find((item) => item.id === snapshotId);
-  if (!window.confirm(`回退到「${snapshot ? SNAPSHOT_SOURCE_LABELS[snapshot.source] : '快照'}」（${formatTime(snapshot?.createdAt ?? '')}）？当前正文会成为一条新快照。`)) return;
+  const dirtyNote = editorDirty.value ? '未保存的修改将被丢弃。' : '';
+  if (!window.confirm(`回退到「${snapshot ? SNAPSHOT_SOURCE_LABELS[snapshot.source] : '快照'}」（${formatTime(snapshot?.createdAt ?? '')}）？当前正文会成为一条新快照。${dirtyNote}`)) return;
+  discardDirty();
   actionError.value = null;
   try {
     await api.post(`/api/books/${bookId.value}/chapters/${detail.value.chapter.idx}/revert`, { snapshotId });
@@ -290,12 +309,9 @@ async function load() {
   }
 }
 
-// 同组件路由复用（/books/1/writing → /books/2/writing）时重载；离开/换书先过 dirty 守卫
-async function guardRoute() {
-  return confirmLeave();
-}
-onBeforeRouteLeave(guardRoute);
-onBeforeRouteUpdate(guardRoute);
+// 离开/同组件换书先过 dirty 守卫；确认后 watch(bookId)→load 的 select 直接覆盖缓冲
+onBeforeRouteLeave(confirmLeave);
+onBeforeRouteUpdate(confirmLeave);
 watch(bookId, load);
 onMounted(load);
 </script>
@@ -391,7 +407,7 @@ onMounted(load);
             type="button"
             class="writing-row"
             :class="{ 'writing-row-active': item.idx === selectedIdx }"
-            @click="select(item.idx)"
+            @click="openChapter(item.idx)"
           >
             <span class="writing-row-title">第{{ item.idx }}章 {{ item.title }}</span>
             <span class="muted small">{{ item.charCount }} 字 · {{ formatTime(item.updatedAt) }}</span>
@@ -453,7 +469,7 @@ onMounted(load);
             <p v-if="echoError" class="error-text small">{{ echoError }}</p>
             <ul v-else-if="echoResults && echoResults.items.length > 0" class="echo-results">
               <li v-for="(item, index) in echoResults.items" :key="`${item.idx}-${item.chunk}-${index}`">
-                <button class="btn btn-ghost small echo-result-link" type="button" @click="select(item.idx)">
+                <button class="btn btn-ghost small echo-result-link" type="button" @click="openChapter(item.idx)">
                   第{{ item.idx }}章·块{{ item.chunk }}
                 </button>
                 <span class="muted small">{{ (item.similarity * 100).toFixed(0) }}%</span>
