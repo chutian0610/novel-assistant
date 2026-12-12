@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { reactive, ref } from 'vue';
 import { api, errorMessage } from '../api';
-import type { Provider } from '../types';
+import { PROVIDER_KIND_LABELS, type Provider, type ProviderKind } from '../types';
 
 const props = defineProps<{ providers: Provider[] }>();
 const emit = defineEmits<{ changed: [] }>();
@@ -17,12 +17,13 @@ const form = reactive({
   baseUrl: '',
   apiKey: '',
   model: '',
+  kind: 'chat' as ProviderKind,
   enabled: true,
 });
 
 function openCreate() {
   editingId.value = null;
-  Object.assign(form, { name: '', baseUrl: '', apiKey: '', model: '', enabled: true });
+  Object.assign(form, { name: '', baseUrl: '', apiKey: '', model: '', kind: 'chat', enabled: true });
   formError.value = null;
   formVisible.value = true;
 }
@@ -34,6 +35,7 @@ function openEdit(provider: Provider) {
     baseUrl: provider.baseUrl,
     apiKey: provider.apiKey,
     model: provider.model,
+    kind: provider.kind,
     enabled: provider.enabled,
   });
   formError.value = null;
@@ -90,6 +92,11 @@ async function remove(provider: Provider) {
       <h3>{{ editingId === null ? '新增供应商' : '编辑供应商' }}</h3>
       <div class="form-grid">
         <label>名称<input v-model="form.name" class="input" type="text" placeholder="如：DeepSeek / 本地 Ollama" /></label>
+        <label>类型
+          <select v-model="form.kind" class="select" aria-label="供应商类型">
+            <option v-for="(label, kind) in PROVIDER_KIND_LABELS" :key="kind" :value="kind">{{ label }}</option>
+          </select>
+        </label>
         <label>Base URL<input v-model="form.baseUrl" class="input" type="text" placeholder="如：https://api.deepseek.com/v1 或 http://localhost:11434/v1（ollama）" /></label>
         <label>API Key
           <div class="key-row">
@@ -100,6 +107,7 @@ async function remove(provider: Provider) {
         <label>默认模型<input v-model="form.model" class="input" type="text" placeholder="如：deepseek-chat / bge-m3（ollama 嵌入）" /></label>
         <label class="checkbox-label"><input v-model="form.enabled" type="checkbox" /> 启用该供应商</label>
       </div>
+      <p class="muted small">类型决定可指派的任务：对话（chat）→ 大纲/正文/抽取/核查/爽点评测；向量化（embedding）→ 向量化检索。</p>
       <p v-if="formError" class="error-text">{{ formError }}</p>
       <div class="form-actions">
         <button class="btn btn-primary" type="submit" :disabled="saving">{{ saving ? '保存中……' : '保存' }}</button>
@@ -119,6 +127,7 @@ async function remove(provider: Provider) {
             <span class="badge" :class="provider.enabled ? 'badge-ok' : 'badge-off'">
               {{ provider.enabled ? '启用' : '停用' }}
             </span>
+            <span class="badge">{{ PROVIDER_KIND_LABELS[provider.kind] }}</span>
           </div>
           <div class="muted small">{{ provider.baseUrl }}</div>
           <div class="muted small">默认模型：{{ provider.model }}</div>

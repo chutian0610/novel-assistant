@@ -557,4 +557,14 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE llm_task_routes ADD COLUMN effort TEXT CHECK (effort IN ('low', 'medium', 'high'));
   `,
+
+  // v20：供应商区分模型类型（#76）——chat 大模型与 embedding 模型混在统一列表易误路由
+  // （chat 任务指到 bge-m3 运行时才神秘失败）。存量默认 'chat' 兼容；embed 路由当前指向的
+  // 供应商自动标 'embedding'（存量组合不丢路由关系）。
+  `
+  ALTER TABLE llm_providers ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat', 'embedding'));
+
+  UPDATE llm_providers SET kind = 'embedding'
+  WHERE id IN (SELECT provider_id FROM llm_task_routes WHERE task = 'embed' AND provider_id IS NOT NULL);
+  `,
 ];

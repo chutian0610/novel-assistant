@@ -22,12 +22,22 @@ export const EFFORT_LABELS: Record<ReasoningEffort, string> = {
   high: '高',
 };
 
+/** 供应商模型类型（#76）：chat 任务只能指 chat 供应商，embed 任务只能指 embedding 供应商 */
+export const PROVIDER_KINDS = ['chat', 'embedding'] as const;
+export type ProviderKind = (typeof PROVIDER_KINDS)[number];
+
+export const PROVIDER_KIND_LABELS: Record<ProviderKind, string> = {
+  chat: '对话（chat）',
+  embedding: '向量化（embedding）',
+};
+
 export interface Provider {
   id: number;
   name: string;
   baseUrl: string;
   apiKey: string;
   model: string;
+  kind: ProviderKind;
   enabled: boolean;
   createdAt: string;
   updatedAt: string;
