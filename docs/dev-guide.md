@@ -18,7 +18,8 @@ web/src/
   components/     # 可复用编辑器与卡片
   types.ts        # 后端类型的镜像副本（见「同步纪律」）
   materialSchema.ts
-test/             # server/test：supertest + 真实 SQLite 临时库
+test/             # server/test：supertest + 真实 SQLite 临时库（单测，vitest）
+e2e/              # Playwright 浏览器交互冒烟（独立环境，见「测试范式」）
 docs/             # 本文档体系（见 README「文档」一节）
 data/             # 运行时 SQLite 数据（gitignore，不入仓库）
 ```
@@ -38,6 +39,16 @@ spec 规定，四条（`server/test/helpers.ts` 头注原文）：
 2. **从 HTTP API 打进**（supertest），不直接调 store 函数；
 3. **真实 SQLite 临时库**（`mkdtemp` 建临时目录，afterEach 清理）；
 4. **除此之外不 mock 任何东西**。
+
+单测文件放 `server/test/<域>.test.ts`；`helpers.ts` 与 `text-fixtures.ts` 是支撑夹具，不是测试（vitest 只收纳 `**/*.test.ts`）。
+
+### e2e（Playwright）
+
+与单测分工：单测验证服务端行为（HTTP 层往下），e2e 只做**浏览器交互冒烟**——纯 UI 状态迁移/表单 CRUD，不依赖真实 LLM，涉及生成的按钮只断言「未配置」提示。
+
+- 用例：`e2e/<主题>.spec.ts`（如 `outline.spec.ts`、`providers.spec.ts`）；`helpers.ts` 提供 API 预置（建书/删书），Playwright 配置在根目录 `playwright.config.ts`。
+- 跑法：`npm run test:e2e`——自带隔离环境（后端 `:8811` + 前端 `:5176` + 库 `data/e2e.sqlite`，见「环境与启动」），不需要先手动起 dev。
+- 独立端口意味着改前端交互时跑 e2e 不会和正在跑的 dev/隔离实例互相干扰。
 
 ### 起手写法
 
@@ -111,29 +122,37 @@ const llm = new FakeLLM({
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `PORT` | `8788` | 后端端口 |
-| `DB_PATH` | `data/novel-assistant.sqlite` | SQLite 库文件路径（相对路径以仓库根为工作目录） |
+| `DB_PATH` | `data/dev.sqlite` | SQLite 库文件路径（相对路径以仓库根为工作目录） |
 | `WEB_DIST` | `web/dist` | 生产模式静态资源目录（存在 `index.html` 才托管） |
 | `BACKEND_ORIGIN`（vite） | `http://localhost:8788` | dev 代理 `/api` 与 `/health` 的目标 |
 | `LLM_TIMEOUT_MS` | `300000` | 单次 LLM 请求超时（毫秒）。思考型/本地模型生成长输出常超 30s，勿调回小值 |
 | `DRAFT_MAX_TOKENS` | `32768` | draft 正文生成的输出预算。**思考型模型（MiniMax M 系等）的思考段计入该预算且不可预测**（实测同一 prompt 思考 1.3k–13.7k tokens），预算紧了直接 502 空回复 |
 | `STRUCTURED_MAX_TOKENS` | `32768` | 结构化任务（outline/extract/verify/analyze/fix）的输出预算，同理需容纳思考段 |
 
-- 开发：`npm run dev`（后端 tsx watch :8788 + vite :5173，浏览器开 5173）。
+- 开发：`npm run dev`（后端 tsx watch :8788 + vite :5173，浏览器开 5173）——干净起点（演示/截图/排障基准）；日常开发与实验走隔离实例（见下），默认开发库平时不落真实数据。
 - 生产：`npm start`（构建 web + 单进程托管 :8788）。
 - 端口冲突：后端 `PORT=xxxx npm run dev`，同时给 vite 设 `BACKEND_ORIGIN=http://localhost:xxxx`。
 - LLM 配置不走环境变量：在设置页（`/api/settings/*`）配置供应商与任务路由，运行时切换即时生效。
-- 隔离实例（验收/试验用，不碰开发库）：`npm run dev:isolated`——后端 `:8801` + 独立库 `data/test-e2e.sqlite` + 前端 `:5175`。健康检查：`curl http://localhost:8801/health`。
-- e2e 冒烟：`npm run test:e2e`（Playwright）自带第三套环境——后端 `:8811` + 前端 `:5176` + 库 `data/e2e-playwright.sqlite`。库数据累积复用（spec 以 `e2e` 前缀命名互不干扰），无全局清库逻辑。
+- 隔离实例（事实上的主力开发环境：验收/试验/长跑实验，不碰开发库）：`npm run dev:isolated`——后端 `:8801` + 独立库 `data/local.sqlite` + 前端 `:5175`。健康检查：`curl http://localhost:8801/health`。
+- e2e 冒烟：`npm run test:e2e`（Playwright）自带第三套环境——后端 `:8811` + 前端 `:5176` + 库 `data/e2e.sqlite`。每轮启动前由 `e2e:server` 脚本清空重建，用例经 API 自建数据、互不依赖库的既往状态。
 
-三套环境端口互不重叠（dev 8788/5173、隔离 8801/5175、e2e 8811/5176），可并存。`data/` 库文件归属与重置：
+三套环境端口互不重叠（dev 8788/5173、隔离 8801/5175、e2e 8811/5176），可并存。术语（开发库/隔离库/临时库/e2e 库）以根目录 [GLOSSARY.md](../GLOSSARY.md) 为准。`data/` 库文件归属与重置（统一入口 `npm run db:reset <dev|local|e2e|all>`）：
+
+```
+data/
+├── dev.sqlite    # 开发/生产默认库——干净起点
+├── local.sqlite  # 隔离实例手动验收/仿真库——持久，装真实数据
+├── e2e.sqlite    # Playwright 冒烟库——每轮清空重建
+└── logs/         # 长跑实验日志与哨兵
+```
 
 | 文件 | 归属 | 重置 |
 | --- | --- | --- |
-| `data/novel-assistant.sqlite` | 开发/生产默认库 | 停进程后删文件，下次启动自动重建（迁移自动跑） |
-| `data/test-e2e.sqlite` | 隔离实例手动验收库 | 同上；长跑实验收尾清数据即删此文件 |
-| `data/e2e-playwright.sqlite` | Playwright e2e 库 | 平时无需管；彻底重置同样删文件 |
+| `data/dev.sqlite` | 开发/生产默认库 | `npm run db:reset dev`（停进程后执行，下次启动自动重建迁移） |
+| `data/local.sqlite` | 隔离实例手动验收/仿真库 | `npm run db:reset local`；长跑实验收尾清数据即此命令 |
+| `data/e2e.sqlite` | Playwright 冒烟库 | 每轮自动清；手动重置 `npm run db:reset e2e` |
 
-`-wal`/`-shm` 是 SQLite 预写日志伴生文件，删库时一并删；`data/` 下还可能留有长跑实验日志（`*-server.log` 等），可随手清理。
+清库即删文件（含 `-wal`/`-shm` 伴生文件），各启动流程按需重建；单测的临时库不经此处（每用例独立、跑完即删）。
 
 ### 长跑实验纪律（batch 连跑/数小时任务）
 
