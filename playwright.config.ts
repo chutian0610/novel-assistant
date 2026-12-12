@@ -17,7 +17,8 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: 'npx tsx server/src/index.ts',
+      // 库清空必须发生在后端启动前：globalSetup 实际跑在 webServer 之后（会删掉刚建的库）
+      command: 'npm run e2e:server',
       url: 'http://localhost:8811/health',
       reuseExistingServer: false,
       env: {
