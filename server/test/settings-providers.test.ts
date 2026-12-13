@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { pickModelIds } from '../src/llm/openai';
+import type { AddressInfo, IncomingMessage, ServerResponse } from 'node:http';
+import http from 'node:http';
 import { createTestApp, seedProvider } from './helpers';
 
 const VALID = {
@@ -134,6 +135,19 @@ it('DELETE 删除供应商；引用它的路由被自动置空', async () => {
 
 // ---------- 模型列表拉取（#96 供应商模型下拉） ----------
 
+/** 测试内起 canned /models 服务（真 HTTP，非 mock——测试范式）：响应状态码/体由用例指定 */
+async function startModelListServer(
+  handler: (req: IncomingMessage, res: ServerResponse) => void
+): Promise<{ url: string; close: () => Promise<void> }> {
+  const server = http.createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${port}/v1`,
+    close: () => new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+  };
+}
+
 it('provider-models 缺 baseUrl 或 URL 非法返回 400', async () => {
   const { request } = createTestApp();
   const missing = await request.post('/api/settings/provider-models', {});
@@ -144,18 +158,50 @@ it('provider-models 缺 baseUrl 或 URL 非法返回 400', async () => {
   expect(badUrl.body.error).toContain('Base URL');
 });
 
-it('provider-models 上游不可达返回 502 且带可读原因', async () => {
+it('provider-models 200 成功路径：去重保序返回模型列表', async () => {
   const { request } = createTestApp();
-  // 保留地址（RFC 5737 测试网段）+ 关闭端口，连接必然拒绝；不 mock 外部服务（测试范式）
-  const res = await request.post('/api/settings/provider-models', { baseUrl: 'http://192.0.2.1:1/v1' });
-  expect(res.status).toBe(502);
-  expect(res.body.error).toContain('无法连接模型列表服务');
+  const upstream = await startModelListServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ object: 'list', data: [{ id: 'bge-m3' }, { id: 'qwen3' }, { id: 'bge-m3' }] }));
+  });
+  try {
+    const res = await request.post('/api/settings/provider-models', { baseUrl: upstream.url });
+    expect(res.status).toBe(200);
+    expect(res.body.models).toEqual(['bge-m3', 'qwen3']);
+  } finally {
+    await upstream.close();
+  }
 });
 
-it('pickModelIds：标准响应解析 + 去重保序；条目缺 id 返回 null', () => {
-  expect(pickModelIds({ data: [{ id: 'bge-m3' }, { id: 'qwen3' }, { id: 'bge-m3' }] })).toEqual(['bge-m3', 'qwen3']);
-  expect(pickModelIds({ data: [{ id: 'ok' }, { nope: true }] })).toBeNull();
-  expect(pickModelIds({ data: [{ id: '' }] })).toBeNull();
-  expect(pickModelIds({ data: 'nope' })).toBeNull();
-  expect(pickModelIds(null)).toBeNull();
+it('provider-models 上游各异常形态均映射 502 且带可读原因', async () => {
+  const { request } = createTestApp();
+
+  const cases: { name: string; status?: number; body: string; expect: string }[] = [
+    { name: '空列表', status: 200, body: JSON.stringify({ data: [] }), expect: '未返回任何模型' },
+    { name: '缺 data', status: 200, body: JSON.stringify({ object: 'list' }), expect: '缺少 data[].id' },
+    { name: '条目缺 id', status: 200, body: JSON.stringify({ data: [{ id: 'ok' }, { nope: true }] }), expect: '缺少 data[].id' },
+    { name: '非 JSON', status: 200, body: '<html>gateway error</html>', expect: '无法解析的 JSON' },
+    { name: '上游 5xx', status: 500, body: 'internal error', expect: 'HTTP 500' },
+  ];
+  for (const tc of cases) {
+    const upstream = await startModelListServer((_req, res) => {
+      res.writeHead(tc.status ?? 200, { 'content-type': 'application/json' });
+      res.end(tc.body);
+    });
+    try {
+      const res = await request.post('/api/settings/provider-models', { baseUrl: upstream.url });
+      expect(res.status, tc.name).toBe(502);
+      expect(res.body.error, tc.name).toContain(tc.expect);
+    } finally {
+      await upstream.close();
+    }
+  }
+});
+
+it('provider-models 上游不可达返回 502 且带可读原因', async () => {
+  const { request } = createTestApp();
+  // 环回 + 未监听端口：所有 fetch 实现下都立即 ECONNREFUSED（192.0.2.x 保留地址在部分网络是黑洞丢包，不具确定性）；不 mock 外部服务（测试范式）
+  const res = await request.post('/api/settings/provider-models', { baseUrl: 'http://127.0.0.1:1/v1' });
+  expect(res.status).toBe(502);
+  expect(res.body.error).toContain('无法连接模型列表服务');
 });

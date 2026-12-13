@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { api, errorMessage } from '../api';
 import { PROVIDER_KIND_LABELS, type Provider, type ProviderKind } from '../types';
 import ConfirmDialog from './ConfirmDialog.vue';
@@ -26,7 +26,7 @@ const form = reactive({
   enabled: true,
 });
 
-// #96 模型列表拉取：拉取成功后模型字段切下拉，manualModel 切回手填兜底（服务不支持 /models 时）
+// 模型列表拉取（#96）：拉取成功后模型字段切下拉，manualModel 切回手填兜底（服务不支持 /models 时）
 const fetchingModels = ref(false);
 const fetchedModels = ref<string[] | null>(null);
 const fetchModelError = ref<string | null>(null);
@@ -42,17 +42,27 @@ watch(
   }
 );
 
+const fetchButtonLabel = computed(() => {
+  if (fetchingModels.value) return '拉取中……';
+  return fetchedModels.value && !manualModel.value ? '重新拉取' : '拉取模型列表';
+});
+
 async function fetchModels() {
+  // 竞态守卫：await 期间表单可继续编辑，响应回来时若表单值已变则丢弃旧结果（#97 审查）
+  const reqBaseUrl = form.baseUrl;
+  const reqApiKey = form.apiKey;
   fetchingModels.value = true;
   fetchModelError.value = null;
   try {
     const res = await api.post<{ models: string[] }>('/api/settings/provider-models', {
-      baseUrl: form.baseUrl,
-      apiKey: form.apiKey,
+      baseUrl: reqBaseUrl,
+      apiKey: reqApiKey,
     });
+    if (form.baseUrl !== reqBaseUrl || form.apiKey !== reqApiKey) return;
     fetchedModels.value = res.models;
   } catch (cause) {
-    fetchedModels.value = null;
+    // 失败保留已拉取的旧列表（重新拉取失败时旧列表仍可用），只记错误
+    if (form.baseUrl !== reqBaseUrl || form.apiKey !== reqApiKey) return;
     fetchModelError.value = errorMessage(cause);
   } finally {
     fetchingModels.value = false;
@@ -158,7 +168,7 @@ async function remove(provider: Provider) {
             </select>
             <input v-else v-model="form.model" class="input" type="text" placeholder="如：deepseek-chat / bge-m3（ollama 嵌入）" />
             <button class="btn btn-ghost" type="button" :disabled="fetchingModels || form.baseUrl === ''" @click="fetchModels">
-              {{ fetchingModels ? '拉取中……' : fetchedModels && !manualModel ? '重新拉取' : '拉取模型列表' }}
+              {{ fetchButtonLabel }}
             </button>
             <button v-if="fetchedModels" class="btn btn-ghost" type="button" @click="manualModel = !manualModel">
               {{ manualModel ? '选择列表' : '手动输入' }}

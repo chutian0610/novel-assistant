@@ -2,11 +2,15 @@ import { LLMError, type ChatRequest, type ChatResult, type EmbedRequest, type Em
 
 // 本地模型（ollama CPU/低档 GPU）生成长输出常超 30s，超时须可配；默认 300s 兜底
 const REQUEST_TIMEOUT_MS = Number(process.env.LLM_TIMEOUT_MS) || 300_000;
+// /models 列表服务于设置表单而非生成链路，超时用交互友好的短档
+const MODEL_LIST_TIMEOUT_MS = Number(process.env.MODEL_LIST_TIMEOUT_MS) || 10_000;
 const ERROR_BODY_LIMIT = 300;
 
 /**
  * 对 OpenAI 兼容服务发起一次 chat/completions 调用。
- * 这是整个服务端唯一的 LLM 网络出口，只允许被 LLMProvider 的实现调用（见架构纪律测试）。
+ * 生成分支（chat/embeddings）只允许被 LLMProvider 的实现调用（见架构纪律测试）；
+ * /models 管理分支（listModels）由 api/settings.ts 直调——不经 LLMProvider 接缝：
+ * 参数是设置表单值而非库中任务路由，网络出口仍收敛在本文件白名单（#96 裁决）。
  */
 export async function chatCompletion(route: ResolvedRoute, req: ChatRequest): Promise<ChatResult> {
   const url = `${route.baseUrl.replace(/\/+$/, '')}/chat/completions`;
@@ -103,8 +107,6 @@ export async function embedCompletion(route: ResolvedRoute, req: EmbedRequest): 
  * 对 OpenAI 兼容服务发起一次 /models 列表调用（#96 设置页模型下拉）。
  * 服务于设置表单而非生成链路，超时用交互友好的短档；服务不支持该端点时由调用方降级为手动输入。
  */
-const MODEL_LIST_TIMEOUT_MS = Number(process.env.MODEL_LIST_TIMEOUT_MS) || 10_000;
-
 export async function listModels(baseUrl: string, apiKey: string): Promise<string[]> {
   const url = `${baseUrl.replace(/\/+$/, '')}/models`;
   const headers: Record<string, string> = {};
@@ -128,11 +130,14 @@ export async function listModels(baseUrl: string, apiKey: string): Promise<strin
   if (!ids) {
     throw new LLMError('模型列表响应缺少 data[].id 数组');
   }
+  if (ids.length === 0) {
+    throw new LLMError('模型列表服务未返回任何模型（检查该服务是否已装模型）');
+  }
   return ids;
 }
 
 /** data[].id → string[]（保持响应顺序，去重）；任一条目缺 id 或非字符串返回 null（调用方统一报错） */
-export function pickModelIds(payload: unknown): string[] | null {
+function pickModelIds(payload: unknown): string[] | null {
   const data = (payload as { data?: unknown } | null)?.data;
   if (!Array.isArray(data)) return null;
   const ids: string[] = [];
@@ -162,7 +167,9 @@ function pickModel(payload: unknown): string | null {
   return typeof model === 'string' && model.length > 0 ? model : null;
 }
 
-function describeCause(cause: unknown): string {
-  if (cause instanceof Error) return cause.message;
-  return String(cause);
+/** 递归解包 Error.cause 链：undici 对连接类失败抛笼统的 `fetch failed`，真实原因（如 bad port / ECONNREFUSED）在内层 cause */
+function describeCause(cause: unknown, depth = 0): string {
+  if (depth > 3 || !(cause instanceof Error)) return String(cause);
+  const inner = cause.cause !== undefined ? `（${describeCause(cause.cause, depth + 1)}）` : '';
+  return cause.message + inner;
 }

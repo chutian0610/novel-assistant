@@ -103,7 +103,7 @@ verify→fix 闭环之后是闸门（`pipeline/verify.ts` runGate + `pipeline_su
 | `llm/types.ts` | 接缝本体：接口、TaskType、ResolvedRoute、LLMError |
 | `llm/resolver.ts` | `resolveRoute(db, task)`：JOIN 任务路由 × 供应商表；未指派/停用返回 null（不可用）；生效模型 = 路由覆写优先，否则供应商默认模型 |
 | `llm/routed.ts` | 生产实现：按 task 解析路由后发起调用；未配置抛 `RouteNotConfiguredError`（API 层映射 409） |
-| `llm/openai.ts` | 全服务唯一网络出口：chat/completions 与 /embeddings 裸 fetch（30s 超时） |
+| `llm/openai.ts` | 全服务唯一网络出口：chat/completions 与 /embeddings 裸 fetch（300s 超时，生成分支只经 LLMProvider）+ /models 列表（10s 超时，设置表单管理分支，由 api/settings.ts 直调） |
 | `llm/fake.ts` | 测试注入：记录每次调用供断言，script 支持按任务/按顺序脚本化；embed 返回确定性伪向量 |
 | `llm/parse.ts` | `parseLooseJson`：所有 LLM JSON 响应共用的宽容剥壳 |
 

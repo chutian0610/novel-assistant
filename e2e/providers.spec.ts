@@ -65,8 +65,8 @@ test('模型列表拉取：不可达地址显示错误提示，手填仍可用�
   await page.goto('/#/settings');
   await page.getByRole('button', { name: '新增供应商' }).click();
   const form = page.locator('form.provider-form');
-  // 保留地址（RFC 5737）+ 关闭端口：连接必然拒绝，不依赖真实 LLM 服务
-  await form.getByLabel('Base URL').fill('http://192.0.2.1:1/v1');
+  // 环回 + 未监听端口：立即 ECONNREFUSED，不依赖真实 LLM 服务（192.0.2.x 保留地址在部分网络是黑洞丢包，不具确定性）
+  await form.getByLabel('Base URL').fill('http://127.0.0.1:1/v1');
   await form.getByRole('button', { name: '拉取模型列表' }).click();
   await expect(form.locator('.error-text')).toContainText('拉取失败');
 
