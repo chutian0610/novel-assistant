@@ -127,6 +127,23 @@ it('epub opf 带命名空间前缀（so-novel 形态）同样解析成功（#114
   expect(res.status).toBe(201);
   expect(res.body.title).toBe('前缀形态·测试');
   expect(res.body.chapters.map((c) => c.title)).toEqual(['第一章 拜师', '第二章 出山']);
+  expect(res.body.chapters[0]!.content).toContain('演武场'); // 前缀形态下正文读出且已剥离标签
+});
+
+it('epub opf 无前缀 <title> 同样解析书名（#114 行为锁定）', async () => {
+  const { request } = createTestApp();
+  const files: Record<string, Uint8Array> = {
+    'META-INF/container.xml': strToU8(
+      `<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>`
+    ),
+    'content.opf': strToU8(
+      `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata><title>无前缀书名</title></metadata><manifest><item id="c0" href="c0.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c0"/></spine></package>`
+    ),
+    'c0.xhtml': strToU8(`<html><body><p>正文一句话。</p></body></html>`),
+  };
+  const res = await request.postRaw('/api/references?format=epub', Buffer.from(zipSync(files)), 'application/epub+zip');
+  expect(res.status).toBe(201);
+  expect(res.body.title).toBe('无前缀书名');
 });
 
 it('上传校验：未知 format / 空 txt / 分不出章节 / 文件超限分别报错', async () => {
