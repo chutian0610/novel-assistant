@@ -42,9 +42,9 @@ function volumeListLine(volumes: { title: string; summary: string; chapterCount:
 }
 
 /** 卷定位行：首卷承担开局责任，大结局卷收束主线（互斥，首卷优先；中段卷无定位行） */
-function volumePositionLine(isFirst: boolean, isFinal: boolean): string | null {
-  if (isFirst) return '【卷定位】这是全书第一卷：承担开局责任——黄金三章抓住读者、立主角目标与世界观，卷末留强钩子。';
-  if (isFinal) return '【卷定位】这是全书大结局卷：收束主线冲突、回收核心伏笔、推向最高潮，不留续读钩子。';
+function volumePositionLine(pos: { isFirst: boolean; isFinal: boolean }): string | null {
+  if (pos.isFirst) return '【卷定位】这是全书第一卷：承担开局责任——黄金三章抓住读者、立主角目标与世界观，卷末留强钩子。';
+  if (pos.isFinal) return '【卷定位】这是全书大结局卷：收束主线冲突、回收核心伏笔、推向最高潮，不留续读钩子。';
   return null;
 }
 
@@ -165,6 +165,7 @@ export interface VolumeProposalContext {
 }
 
 const VOLUME_PROPOSAL_PROMPT = `你是网文主编。给定书契约与已有卷列表，为这本书提出 3 个新卷方案：每个方案包含卷名（title）、100-200 字的叙事弧线概要（summary，写明主线冲突推进、新引入的角色/势力与卷末高潮）、建议章数（chapterCount，20-40 的整数）。方案之间在冲突来源与推进节奏上应有明显差异，且不得与已有卷重复立项。
+若【卷定位】指定了第一卷或大结局卷，把定位要求体现在 summary 中（大结局卷的 summary 须写明收束主线与核心伏笔的回收安排）。
 ${'参照骨骼时：只借鉴其节奏曲线与卷纲结构方法论，不得复用其中的任何专有名词（人名/势力/地名）。'}
 只输出 JSON，不要输出任何其他文字。格式：
 {"options":[{"title":"卷名","summary":"叙事弧线概要","chapterCount":24}]}`;
@@ -173,7 +174,7 @@ ${'参照骨骼时：只借鉴其节奏曲线与卷纲结构方法论，不得�
 export async function proposeVolumes(llm: LLMProvider, ctx: VolumeProposalContext): Promise<VolumeProposalResult> {
   const { book } = ctx;
   const lines = [contractLine(book), volumeListLine(ctx.existingVolumes)];
-  const positioning = volumePositionLine(ctx.existingVolumes.length === 0, ctx.isFinal === true);
+  const positioning = volumePositionLine({ isFirst: ctx.existingVolumes.length === 0, isFinal: ctx.isFinal === true });
   if (positioning) lines.push(positioning);
   const skeleton = skeletonLine(ctx.skeletonText);
   if (skeleton) lines.push(skeleton);
@@ -225,13 +226,18 @@ export interface ChapterOutlineAutofillContext {
   volume: { title: string; summary: string };
   /** 前卷概要（标题+弧线+章数），供模型衔接叙事连续性；首卷为空数组 */
   priorVolumes: { title: string; summary: string; chapterCount: number }[];
+  /** 大结局卷：收束主线回收伏笔，末章不留续读钩子（issue #149，与铺排 prompt 的钩子规则互斥） */
+  isFinal?: boolean;
   /** 参照书骨骼的紧凑文本（调用方取书内生效视图并截断）；缺省 = 不参照 */
   skeletonText?: string;
 }
 
-const AUTOFILL_PROMPT = `你是网文大纲编辑。给定书契约、本卷卷纲与前卷概要，为这一卷铺出全部章纲草案：每章包含章节标题（title）与 80-150 字的剧情概要（summary）。
-要求：章数按卷纲信息量定（16-40 章）；相邻章之间剧情有推进关系，每章末尾有钩子；不得与前卷剧情重复。
-只输出 JSON，不要输出任何其他文字。格式：
+const AUTOFILL_PROMPT_BASE = `你是网文大纲编辑。给定书契约、本卷卷纲与前卷概要，为这一卷铺出全部章纲草案：每章包含章节标题（title）与 80-150 字的剧情概要（summary）。
+要求：章数按卷纲信息量定（16-40 章）；相邻章之间剧情有推进关系；不得与前卷剧情重复。`;
+/** 章末规则二选一（issue #149）：普通卷每章留钩追读；大结局卷收束主线，末章不留续读钩子 */
+const AUTOFILL_RULE_NORMAL = '每章末尾有钩子。';
+const AUTOFILL_RULE_FINAL = '本卷为全书大结局：整体收束主线冲突、回收核心伏笔、推向最高潮，末章收束全卷、不留续读钩子。';
+const AUTOFILL_FORMAT = `只输出 JSON，不要输出任何其他文字。格式：
 {"chapters":[{"title":"章节标题","summary":"剧情概要"}]}`;
 
 /** 整卷铺出章纲草案（outline 任务路由）：草案无状态，落库由路由层批量写入 draft 状态 */
@@ -242,12 +248,15 @@ export async function proposeChapterOutlines(llm: LLMProvider, ctx: ChapterOutli
     `【本卷】《${volume.title}》概述：${volume.summary || '（无）'}`,
     ctx.priorVolumes.length > 0
       ? `【前卷概要】${ctx.priorVolumes.map((v, i) => `第${i + 1}卷《${v.title}》约${v.chapterCount}章：${v.summary || '（无）'}`).join('；')}`
-      : '【前卷概要】无，这是本书第一卷',
+      : '【前卷概要】无，这是本书的第一卷',
   ];
+  const positioning = volumePositionLine({ isFirst: false, isFinal: ctx.isFinal === true });
+  if (positioning) lines.push(positioning);
   const skeleton = skeletonLine(ctx.skeletonText);
   if (skeleton) lines.push(skeleton);
 
-  const { content, model } = await completeOutline(llm, AUTOFILL_PROMPT, lines.join('\n'), 0.7);
+  const prompt = `${AUTOFILL_PROMPT_BASE}\n${ctx.isFinal ? AUTOFILL_RULE_FINAL : AUTOFILL_RULE_NORMAL}\n${AUTOFILL_FORMAT}`;
+  const { content, model } = await completeOutline(llm, prompt, lines.join('\n'), 0.7);
   return { chapters: parseChapterOutlineDrafts(content), model };
 }
 

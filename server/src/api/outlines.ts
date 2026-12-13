@@ -116,7 +116,10 @@ export function outlinesRoutes(deps: { db: DB; llm: LLMProvider }) {
       const bookId = parseId(c.req.param('id'));
       const volumeId = parseId(c.req.param('volumeId'));
       const book = requireBook(db, bookId, c.req.param('id'));
-      const { useRefSkeleton } = parseBody(z.object({ useRefSkeleton: z.boolean() }).strict(), await readJson(c));
+      const { useRefSkeleton, isFinal } = parseBody(
+        z.object({ useRefSkeleton: z.boolean(), isFinal: z.boolean().optional() }).strict(),
+        await readJson(c)
+      );
 
       const tree = getOutlineTree(db, bookId);
       const volumeIndex = tree.volumes.findIndex((volume) => volume.id === volumeId);
@@ -136,6 +139,7 @@ export function outlinesRoutes(deps: { db: DB; llm: LLMProvider }) {
         book,
         volume: { title: volume.title, summary: volume.summary },
         priorVolumes,
+        isFinal,
         skeletonText: skeletonRefText(db, bookId, useRefSkeleton),
       });
 
