@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
+import BookNav from '../components/BookNav.vue';
 import { isTaskActive, useBatchRun } from '../composables/useBatchRun';
 import type { Book, PipelineSettings, QueueItem, QueueResponse } from '../types';
 import { BATCH_STOP_REASON_LABELS, INTERVENTION_MODE_LABELS, PIPELINE_STATUS_LABELS, PIPELINE_STAGE_LABELS } from '../types';
@@ -119,6 +120,8 @@ onMounted(load);
         每章需多次模型调用、通常数分钟；到达上限自动暂停待审，任一章挂起即阻塞后续（到挂起队列处理后恢复）。
       </p>
     </header>
+
+    <BookNav :book-id="bookId" />
 
     <div v-if="loading" class="panel muted">加载中……</div>
     <div v-else-if="loadError" class="panel error-text">{{ loadError }}</div>

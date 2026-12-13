@@ -1,42 +1,12 @@
 import { test, expect } from '@playwright/test';
 import { openDatabase } from '../server/src/db/open';
-import { api, createBook, deleteBook, E2E_DB_PATH } from './helpers';
+import { api, createBook, deleteBook, seedSuspension } from './helpers';
 
 /**
  * 审批收件箱（D4 #70）：分组渲染 + 批量裁决。
  * 挂起夹具直插 e2e 库（挂起 run + 检测报告 JSON + pending 项）——真实挂起依赖
  * LLM 多轮不达标，错误路径的 e2e 到不了闸门。
  */
-
-const DB_PATH = E2E_DB_PATH;
-
-/** 直插一章的挂起状态：suspended run（带双报告，放行后续跑可 commit）+ N 条 pending 检测项 */
-function seedSuspension(bookId: number, idx: number, count: number): void {
-  const db = openDatabase(DB_PATH);
-  try {
-    const detectionReport = JSON.stringify({
-      sentences: [],
-      metrics: [{ key: 'trigramRepetition', value: 0.9, threshold: 0.14, pass: false, score: 1, hits: [], skipped: false }],
-      aiScore: 80,
-      confidence: 1,
-      adjustedScore: 80,
-      wordCount: 100,
-      insufficient: false,
-    });
-    db.prepare(
-      `INSERT INTO pipeline_runs (book_id, idx, stage, status, attempts, error, draft_content, fix_rounds, detection_report, semantic_report)
-       VALUES (?, ?, 'fix', 'suspended', 3, NULL, ?, 2, ?, ?)`
-    ).run(bookId, idx, '这一章的正文草稿，供放行后续跑提交。', detectionReport, JSON.stringify({ conflicts: [] }));
-    for (let i = 0; i < count; i++) {
-      db.prepare(
-        `INSERT INTO pipeline_suspensions (book_id, idx, source, title, reason, detail, round, status)
-         VALUES (?, ?, 'detection', ?, '句内 3-gram 复读率未达标', '{}', 2, 'pending')`
-      ).run(bookId, idx, `复读率未达标 · 证据组${i + 1}`);
-    }
-  } finally {
-    db.close();
-  }
-}
 
 test('审批收件箱：按章分组渲染，批量勾选放行 + 已处理折叠（#70）', async ({ page }) => {
   const bookId = await createBook('e2e收件箱书');

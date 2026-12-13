@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
+import BookNav from '../components/BookNav.vue';
 import type {
   Book,
   CharacterRelation,
@@ -175,6 +176,8 @@ onMounted(load);
       <h1>事实面板<template v-if="book"> · {{ book.title }}</template></h1>
       <p class="page-sub">事实是带时序的行：每条都带来源章与原文证据（ADR-0002）。本面板全部手动维护，章节落稿后由管线自动回灌（后续版本）。</p>
     </header>
+
+    <BookNav :book-id="bookId" />
 
     <div v-if="loading" class="panel muted">加载中……</div>
     <div v-else-if="loadError" class="panel error-text">{{ loadError }}</div>

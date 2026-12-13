@@ -1391,3 +1391,60 @@ h3 {
   color: var(--warn-text);
   font-size: 13px;
 }
+
+/* 书内二级导航（D5 #71，F6 active 态） */
+.book-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 16px;
+}
+.book-nav-item {
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.book-nav-item:hover {
+  color: var(--text);
+  background: var(--bg);
+}
+.book-nav-item.active {
+  color: var(--accent-dark);
+  background: #e8effd;
+  font-weight: 600;
+}
+
+/* 侧栏书内上下文（D5 #71，F8 徽标 + F29 快切） */
+.sidebar-book {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.sidebar-book-title {
+  font-weight: 600;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-badge {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--bg);
+}
+.nav-badge-alert {
+  color: #fff;
+  background: var(--danger);
+  font-weight: 600;
+}
+.sidebar-book-switch {
+  font-size: 13px;
+}

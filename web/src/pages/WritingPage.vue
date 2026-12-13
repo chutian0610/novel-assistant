@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
+import BookNav from '../components/BookNav.vue';
 import { useBatchRun } from '../composables/useBatchRun';
 import { useDirtyGuard } from '../composables/useDirtyGuard';
 import type {
@@ -272,6 +273,8 @@ onMounted(load);
         commit 单事务落盘正文、版本快照与滚动摘要。verify/fix 检测闭环在后续工单接入。
       </p>
     </header>
+
+    <BookNav :book-id="bookId" />
 
     <div v-if="loading" class="panel muted">加载中……</div>
     <div v-else-if="loadError" class="panel error-text">{{ loadError }}</div>

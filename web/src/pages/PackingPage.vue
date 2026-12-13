@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
+import BookNav from '../components/BookNav.vue';
 import type { Book, InjectionView, OutlineTree, PackingItem } from '../types';
 
 const route = useRoute();
@@ -118,6 +119,8 @@ onMounted(load);
         注入一律按章节号升序（ADR-0002）。全量库与注入视图严格分离。
       </p>
     </header>
+
+    <BookNav :book-id="bookId" />
 
     <div v-if="loading" class="panel muted">正在向量检索与装填计算……首次打开或输入变更后约需 10–60 秒（本地 embedding 排队时更久）；同一章重复查看会命中缓存秒回。</div>
     <div v-else-if="loadError" class="panel error-text">{{ loadError }}</div>
