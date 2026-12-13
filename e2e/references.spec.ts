@@ -124,7 +124,8 @@ test('拆书发起后台任务：无 LLM 时任务失败可见、按钮恢复可
   }
 });
 
-/** 确认队列批量通过（#128）：直库 seed 两条 pending 条目 → 「全部通过」+ window.confirm 确认 → 队列清空 + 结果消息 */
+/** 确认队列批量通过（#128）：直库 seed 两条 pending 条目 → 「全部通过」→ ConfirmDialog 模态确认（D8 体系，
+ * 语义锚断言）→ 队列清空 + 结果消息 */
 test('确认队列批量通过：一键入库全部条目（#128）', async ({ page }) => {
   const ctx = await api();
   const txt = ['序章', '雪夜。', '第一章 北境', '少年出城。'].join('\n');
@@ -137,8 +138,10 @@ test('确认队列批量通过：一键入库全部条目（#128）', async ({ p
     await page.goto(`/#/references/${book.id}`);
     await expect(page.getByRole('heading', { name: '确认队列（2）' })).toBeVisible({ timeout: 8_000 });
 
-    page.once('dialog', (dialog) => void dialog.accept());
     await page.getByRole('button', { name: /全部通过（2）/ }).click();
+    // ConfirmDialog 模态（D8）：语义锚 = modal-panel 内可见文本 + 确认按钮，不用原生 dialog 钩子
+    await expect(page.locator('.modal-panel').getByText('将一次性入库 2 条待确认素材')).toBeVisible();
+    await page.locator('.modal-panel').getByRole('button', { name: '全部通过' }).click();
     await expect(page.getByRole('heading', { name: '确认队列（0）' })).toBeVisible();
     await expect(page.getByText('批量入库 2 条。')).toBeVisible();
   } finally {

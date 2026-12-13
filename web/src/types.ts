@@ -387,10 +387,12 @@ export interface ExtractionListResponse {
   total: number;
 }
 
-/** 批量确认入库响应（issue #128）：conflicts 为重名跳过的条目明细（保持 pending 待人工处理） */
+/** 批量确认入库响应（issue #128）——与 server/src/api/references.ts BulkAcceptResponse 为镜像副本，增删字段须两处同步 */
 export interface BulkAcceptResponse {
   accepted: number;
-  conflicts: { id: number; title: string; conflictTitle: string }[];
+  /** 重名冲突被跳过的条目（保持 pending 待人工处理；title 与已有素材同名） */
+  conflicts: { id: number; title: string }[];
+  /** embed 同步失败条数（入库本身不受影响） */
   embedFailed: number;
 }
 

@@ -4,6 +4,8 @@ import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
 import type { BulkAcceptResponse, ExtractRunResponse, ExtractTaskSummary, ExtractionItem, ExtractionListResponse, ReferenceDetail, ReferenceListResponse } from '../types';
 import ExtractionCard from '../components/ExtractionCard.vue';
+import ConfirmDialog from '../components/ConfirmDialog.vue';
+import { useConfirm } from '../composables/useModal';
 
 const route = useRoute();
 const referenceId = computed(() => Number(route.params.id));
@@ -22,6 +24,8 @@ const extractMessage = ref<string | null>(null);
 const skeletonBusy = ref(false);
 /** 批量确认入库忙状态（issue #128） */
 const bulkBusy = ref(false);
+// D8 #74：批量通过复用全局异步确认对话框体系（与同页 ExtractionCard 一致）
+const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = useConfirm();
 
 const progressPercent = computed(() =>
   reference.value && reference.value.chapterCount > 0
@@ -150,12 +154,17 @@ async function stopExtract() {
   }
 }
 
-/** 批量确认入库（issue #128）：一键入库全部待确认条目；重名冲突条目服务端跳过保持 pending，
- * 确认弹窗先行告知数量与跳过语义，避免误点大批量入库难以撤回 */
+/** 批量确认入库（issue #128）：一键入库全部待确认条目；ConfirmDialog（D8 体系，与同页卡片一致）先行告知
+ * 数量与跳过语义——重名条目（与已有素材或同批重复）服务端跳过保持 pending，避免误点大批量入库难以撤回 */
 async function acceptAllPending() {
   const count = pendingItems.value.length;
   if (count === 0) return;
-  if (!window.confirm(`将一次性入库 ${count} 条待确认素材（与已有素材重名的会跳过，仍留在队列逐条处理）。确认全部通过？`)) return;
+  const ok = await confirmAction({
+    title: '批量通过',
+    message: `将一次性入库 ${count} 条待确认素材；与已有素材重名的条目（含同批重复）会跳过，仍留在队列逐条处理。`,
+    confirmText: '全部通过',
+  });
+  if (!ok) return;
   bulkBusy.value = true;
   actionError.value = null;
   try {
@@ -374,5 +383,13 @@ onUnmounted(() => {
         </div>
       </section>
     </template>
+    <ConfirmDialog
+      :open="confirmState !== null"
+      :title="confirmState?.title ?? ''"
+      :message="confirmState?.message ?? ''"
+      :confirm-text="confirmState?.confirmText"
+      @confirm="settleConfirm(true)"
+      @cancel="settleConfirm(false)"
+    />
   </div>
 </template>

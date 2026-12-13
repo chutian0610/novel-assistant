@@ -476,7 +476,7 @@ it('批量通过：无冲突条目全部入库带溯源，重名条目跳过保�
   const bulk = await env.request.post(`/api/references/${reference.id}/extractions/accept-all`, {});
   expect(bulk.status).toBe(200);
   expect(bulk.body.accepted).toBe(2);
-  expect(bulk.body.conflicts).toEqual([{ id: expect.any(Number), title: '玄天宗', conflictTitle: '玄天宗' }]);
+  expect(bulk.body.conflicts).toEqual([{ id: expect.any(Number), title: '玄天宗' }]);
   // 测试环境未配置 embed 路由：两条入库素材同步均失败但只计数，不阻塞
   expect(bulk.body.embedFailed).toBe(2);
 

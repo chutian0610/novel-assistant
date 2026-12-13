@@ -14,6 +14,7 @@ import {
 } from '../references/split';
 import {
   archiveExtractionItem,
+  acceptItemAsNew,
   bulkAcceptExtractionItems,
   deleteReference,
   findConflictMaterial,
@@ -38,7 +39,7 @@ import {
   type ExtractTaskSummary,
 } from '../references/extract-runner';
 import { syncMaterialEmbedding } from '../embeddings/store';
-import { createMaterial, getMaterial, updateMaterial, type MaterialSource } from '../materials/store';
+import { getMaterial, updateMaterial, type MaterialSource } from '../materials/store';
 import { resolveRoute } from '../llm/resolver';
 import { RouteNotConfiguredError } from '../llm/routed';
 import type { DB } from '../db/open';
@@ -56,6 +57,15 @@ const MAX_PATTERN_CHARS = 500;
 const PREVIEW_CHAPTER_LIMIT = 500;
 const PREVIEW_SNIPPET_CHARS = 80;
 const EXTRACTION_STATUSES = ['pending', 'accepted', 'rejected'] as const;
+
+/** 批量确认入库响应（#128）——与 web/src/types.ts BulkAcceptResponse 为镜像副本，增删字段须两处同步 */
+interface BulkAcceptResponse {
+  accepted: number;
+  /** 重名冲突被跳过的条目（保持 pending 待人工处理；title 与已有素材同名） */
+  conflicts: { id: number; title: string }[];
+  /** embed 同步失败条数（入库本身不受影响，T16） */
+  embedFailed: number;
+}
 
 /** 抽取/仿写服务错误 → HTTP 的统一映射：路由未配置 → 409，LLM 产出解析失败 → 502 */
 function mapExtractionError(cause: unknown): unknown {
@@ -336,8 +346,6 @@ export function referencesRoutes(deps: { db: DB; llm: LLMProvider }) {
 
     const fieldPatch = patch === undefined ? {} : parseMaterialFieldPatch(item.type, patch);
     const title = fieldPatch.title ?? item.title;
-    const content = fieldPatch.content ?? item.content;
-    const payload = { ...item.payload, ...fieldPatch.payload };
 
     const conflict = findConflictMaterial(db, item.type, title);
     if (conflict && resolution === undefined) {
@@ -346,14 +354,16 @@ export function referencesRoutes(deps: { db: DB; llm: LLMProvider }) {
 
     let materialId: number | null = null;
     if (resolution !== 'skip') {
-      // 溯源章名：仿写条目指向源书骨骼；普通条目指向所属章（全书级条目为「全书」）
-      const chapterLabel = item.sourceSkeleton ? `仿写自《${item.sourceSkeleton.title}》` : item.chapterTitle;
-      const source: MaterialSource = { kind: 'reference', book: getReferenceTitle(db, item.referenceId) ?? '', chapter: chapterLabel };
       if (resolution === 'merge') {
         if (!conflict) throw new HttpError(400, '没有可合并的重名素材');
         const existing = getMaterial(db, conflict.materialId)!;
+        // 溯源章名：仿写条目指向源书骨骼；普通条目指向所属章（全书级条目为「全书」）
+        const chapterLabel = item.sourceSkeleton ? `仿写自《${item.sourceSkeleton.title}》` : item.chapterTitle;
+        const source: MaterialSource = { kind: 'reference', book: getReferenceTitle(db, item.referenceId) ?? '', chapter: chapterLabel };
         // 合并语义：正文追加（素材 source 为单值，本条出处随正文行内标注）、payload 只补缺键（既有素材优先）；
         // 人工溯源升级为参考书溯源
+        const content = fieldPatch.content ?? item.content;
+        const payload = { ...item.payload, ...fieldPatch.payload };
         const provenanceNote = `（拆书出处：${source.book} ${source.chapter}）`;
         updateMaterial(db, existing.id, {
           content: `${existing.content}\n\n${content}${provenanceNote}`,
@@ -362,8 +372,7 @@ export function referencesRoutes(deps: { db: DB; llm: LLMProvider }) {
         });
         materialId = existing.id;
       } else {
-        const created = createMaterial(db, { type: item.type, title, content, payload, tags: [], source });
-        materialId = created.id;
+        materialId = acceptItemAsNew(db, item, fieldPatch);
       }
       // 入库/合并后同步向量索引（embed 路由未配置或失败不阻塞确认流程，T16）
       const material = materialId === null ? null : getMaterial(db, materialId);
@@ -394,7 +403,8 @@ export function referencesRoutes(deps: { db: DB; llm: LLMProvider }) {
       const result = await syncMaterialEmbedding(db, llm, material);
       if (!result.ok) embedFailed += 1;
     }
-    return c.json({ accepted: outcome.accepted, conflicts: outcome.conflicts, embedFailed });
+    const body: BulkAcceptResponse = { accepted: outcome.accepted, conflicts: outcome.conflicts, embedFailed };
+    return c.json(body);
   });
 
   return app;
