@@ -452,3 +452,88 @@ it('卷方案生成校验：路由未配置 409；非法 JSON / 有效方案不�
   expect(short.status).toBe(502);
   expect(short.body.error).toContain('不足 3 个');
 });
+
+// ---------- 章纲整卷铺排（#141） ----------
+
+const AUTOFILL_JSON = JSON.stringify({
+  chapters: Array.from({ length: 8 }, (_, i) => ({ title: `第${i + 1}章·铺排`, summary: `剧情推进${i + 1}，章末留钩。` })),
+});
+
+it('整卷铺排：空卷生成+批量落 draft；prompt 含书契约/卷纲/前卷概要', async () => {
+  const llm = new FakeLLM({ respond: { outline: { content: AUTOFILL_JSON, model: 'outline-model' } } });
+  const env = createTestApp(llm);
+  await configureRoute(env.request, 'outline');
+  const book = await seedBook(env.request);
+  const v1 = await seedVolume(env.request, book.id);
+  const v2 = (await env.request.post(`/api/books/${book.id}/outlines/volumes`, { title: '第二卷·下山', summary: '奉命下山历练' })).body;
+
+  const res = await env.request.post(`/api/books/${book.id}/outlines/volumes/${v2.id}/chapter-proposals`, { useRefSkeleton: false });
+  expect(res.status).toBe(201);
+  expect(res.body.count).toBe(8);
+  expect(res.body.created.every((c: { status: string }) => c.status === 'draft')).toBe(true);
+  const prompt = llm.calls[0]!.req.messages[1]!.content;
+  expect(prompt).toContain('第二卷·下山');
+  expect(prompt).toContain('前卷概要');
+  expect(prompt).toContain(v1.title);
+
+  const tree = await getOutlineTree(env.request, book.id);
+  expect(tree.volumes[1]!.chapters).toHaveLength(8);
+  expect(tree.volumes[1]!.chapters.every((c) => c.status === 'draft')).toBe(true);
+});
+
+it('整卷铺排守卫：非空卷 409 / 未知卷 404 / 路由未配置 409 / 非法 JSON 与不足 5 条 502', async () => {
+  const llm = new FakeLLM();
+  const env = createTestApp(llm);
+  const book = await seedBook(env.request);
+  const v1 = await seedVolume(env.request, book.id);
+  await seedChapterOutline(env.request, book.id, v1.id);
+  expect(
+    (await env.request.post(`/api/books/${book.id}/outlines/volumes/${v1.id}/chapter-proposals`, { useRefSkeleton: false })).status
+  ).toBe(409);
+  expect(
+    (await env.request.post(`/api/books/${book.id}/outlines/volumes/999/chapter-proposals`, { useRefSkeleton: false })).status
+  ).toBe(404);
+
+  const v2 = (await env.request.post(`/api/books/${book.id}/outlines/volumes`, { title: '空卷', summary: '' })).body;
+  expect(
+    (await env.request.post(`/api/books/${book.id}/outlines/volumes/${v2.id}/chapter-proposals`, { useRefSkeleton: false })).status
+  ).toBe(409); // 路由未配置
+
+  await configureRoute(env.request, 'outline');
+  llm.script.respond = { outline: { content: '这不是JSON', model: 'm' } };
+  expect(
+    (await env.request.post(`/api/books/${book.id}/outlines/volumes/${v2.id}/chapter-proposals`, { useRefSkeleton: false })).status
+  ).toBe(502);
+
+  llm.script.respond = {
+    outline: {
+      content: JSON.stringify({ chapters: Array.from({ length: 4 }, (_, i) => ({ title: `章${i}`, summary: `概要${i}` })) }),
+      model: 'm',
+    },
+  };
+  const short = await env.request.post(`/api/books/${book.id}/outlines/volumes/${v2.id}/chapter-proposals`, { useRefSkeleton: false });
+  expect(short.status).toBe(502);
+  expect(short.body.error).toContain('不足 5 个');
+});
+
+it('整卷铺排：骨骼开关注入生效视图（payload 字段进 prompt）', async () => {
+  const llm = new FakeLLM({ respond: { outline: { content: AUTOFILL_JSON, model: 'm' } } });
+  const env = createTestApp(llm);
+  await configureRoute(env.request, 'outline');
+  const book = await seedBook(env.request);
+  const skeleton = (
+    await env.request.post('/api/materials', {
+      type: 'skeleton',
+      title: '骨骼素材',
+      content: '节奏曲线紧凑。',
+      payload: { pacingCurve: '两章一冲突', volumeStructure: '起承转合', archetypes: '稳健流主角' },
+      tags: [],
+    })
+  ).body;
+  await env.request.post(`/api/books/${book.id}/materials`, { materialId: skeleton.id });
+  const v1 = (await env.request.post(`/api/books/${book.id}/outlines/volumes`, { title: '第一卷', summary: '开局' })).body;
+
+  await env.request.post(`/api/books/${book.id}/outlines/volumes/${v1.id}/chapter-proposals`, { useRefSkeleton: true });
+  expect(llm.calls[0]!.req.messages[1]!.content).toContain('参照书骨骼');
+  expect(llm.calls[0]!.req.messages[1]!.content).toContain('两章一冲突');
+});

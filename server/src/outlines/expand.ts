@@ -30,6 +30,39 @@ const MAX_OPTIONS = 5;
 const MAX_TITLE_LENGTH = 200;
 const MAX_SUMMARY_LENGTH = 20_000;
 
+// ---------- 上下文行与调用样板（三个生成服务共用，防口径漂移——#141 审查提取） ----------
+
+function contractLine(book: BookRecord): string {
+  return `【书契约】书名：${book.title || '未定'}；题材：${book.genre || '未填'}；基调：${book.tone || '未填'}；对读者的承诺：${book.promise || '未填'}`;
+}
+
+function volumeListLine(volumes: { title: string; summary: string; chapterCount: number }[]): string {
+  if (volumes.length === 0) return '【已有卷】无，这是本书第一卷';
+  return `【已有卷】${volumes.map((v, i) => `第${i + 1}卷《${v.title}》约${v.chapterCount}章：${v.summary || '（无）'}`).join('；')}`;
+}
+
+function skeletonLine(skeletonText: string | undefined): string | null {
+  return skeletonText ? `【参照书骨骼】${skeletonText}` : null;
+}
+
+/** outline 任务统一调用样板：system/user + temperature/maxTokens（各服务只差 prompt 文案与温度） */
+async function completeOutline(
+  llm: LLMProvider,
+  systemPrompt: string,
+  userContent: string,
+  temperature: number
+): Promise<{ content: string; model: string }> {
+  const result = await llm.complete('outline', {
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userContent },
+    ],
+    temperature,
+    maxTokens: STRUCTURED_MAX_TOKENS,
+  });
+  return { content: result.content, model: result.model };
+}
+
 const EXPAND_PROMPT = `你是网文大纲编辑。给定书契约、卷纲与某章的当前章纲，为该章提出 3-5 个差异化的剧情展开方案：每个方案包含章节标题（title）与 100-200 字的展开概要（summary），方案之间在冲突来源、推进方式、章末钩子上应有明显差异。
 只输出 JSON，不要输出任何其他文字。格式：
 {"options":[{"title":"章节标题","summary":"剧情展开概要"}]}`;
@@ -49,36 +82,37 @@ export interface ExpandContext {
 export async function expandChapterOutline(llm: LLMProvider, ctx: ExpandContext): Promise<ExpansionResult> {
   const { book, volume, chapter } = ctx;
   const lines = [
-    `【书契约】题材：${book.genre || '未填'}；基调：${book.tone || '未填'}；对读者的承诺：${book.promise || '未填'}`,
+    contractLine(book),
     `【卷纲】第${ctx.volumeOrdinal}卷《${volume.title}》概述：${volume.summary || '（无）'}`,
     `【本章】第${ctx.chapterOrdinal}章《${chapter.title}》（当前状态：${OUTLINE_STATUS_LABELS[chapter.status]}）\n当前章纲：${chapter.summary || '（空）'}`,
   ];
   if (ctx.hint) lines.push(`【作者要求】${ctx.hint}`);
 
-  const result = await llm.complete('outline', {
-    messages: [
-      { role: 'system', content: EXPAND_PROMPT },
-      { role: 'user', content: lines.join('\n') },
-    ],
-    temperature: 0.8,
-    maxTokens: STRUCTURED_MAX_TOKENS,
-  });
-  return { options: parseOptions(result.content), model: result.model };
+  const { content, model } = await completeOutline(llm, EXPAND_PROMPT, lines.join('\n'), 0.8);
+  return { options: parseOptions(content), model };
 }
 
-/** 方案解析共享核：宽松 JSON → 逐条清洗 → 有效数下限校验（章纲展开与卷方案共用，防口径漂移） */
-function parseProposalOptions<T>(content: string, sanitize: (raw: unknown) => T | null, failLabel: string): T[] {
+/** 方案解析共享核：宽松 JSON → 逐条清洗 → 有效数下限校验（章纲展开/卷方案/整卷铺排共用，防口径漂移） */
+function parseProposalOptions<T>(
+  content: string,
+  sanitize: (raw: unknown) => T | null,
+  failLabel: string,
+  opts: { key?: string; min?: number; max?: number } = {}
+): T[] {
+  const key = opts.key ?? 'options';
+  const min = opts.min ?? MIN_OPTIONS;
+  const max = opts.max ?? MAX_OPTIONS;
   const parsed = parseLooseJson(content);
-  const rawOptions = parsed && Array.isArray(parsed.options) ? (parsed.options as unknown[]) : null;
+  const rawOptions = parsed && Array.isArray(parsed[key]) ? (parsed[key] as unknown[]) : null;
   if (!rawOptions) throw new OutlineParseError(`LLM 响应不是合法的${failLabel} JSON：${content.slice(0, 80)}`);
 
   const options: T[] = [];
-  for (const raw of rawOptions.slice(0, MAX_OPTIONS)) {
+  for (const raw of rawOptions.slice(0, max)) {
     const option = sanitize(raw);
     if (option) options.push(option);
   }
-  if (options.length < MIN_OPTIONS) {
-    throw new OutlineParseError(`LLM 只给出 ${options.length} 个有效${failLabel}，不足 ${MIN_OPTIONS} 个下限`);
+  if (options.length < min) {
+    throw new OutlineParseError(`LLM 只给出 ${options.length} 个有效${failLabel}，不足 ${min} 个下限`);
   }
   return options;
 }
@@ -162,4 +196,59 @@ function sanitizeVolumeProposal(raw: unknown): VolumeProposal | null {
   const chapterCount = typeof record.chapterCount === 'number' && Number.isFinite(record.chapterCount) ? Math.round(record.chapterCount) : 0;
   if (title === '' || summary === '' || chapterCount <= 0) return null;
   return { title, summary, chapterCount, index: 0 };
+}
+
+// ---------- 章纲整卷铺排（issue #141，Q8=A 整卷落 draft + 页面批量把关） ----------
+
+const MIN_CHAPTER_OUTLINES = 5;
+const MAX_CHAPTER_OUTLINES = 60;
+
+export interface ChapterOutlineDraft {
+  title: string;
+  summary: string;
+}
+
+export interface ChapterOutlineDraftResult {
+  chapters: ChapterOutlineDraft[];
+  model: string;
+}
+
+export interface ChapterOutlineAutofillContext {
+  book: BookRecord;
+  volume: { title: string; summary: string };
+  /** 前卷概要（标题+弧线+章数），供模型衔接叙事连续性；首卷为空数组 */
+  priorVolumes: { title: string; summary: string; chapterCount: number }[];
+  /** 参照书骨骼的紧凑文本（调用方取书内生效视图并截断）；缺省 = 不参照 */
+  skeletonText?: string;
+}
+
+const AUTOFILL_PROMPT = `你是网文大纲编辑。给定书契约、本卷卷纲与前卷概要，为这一卷铺出全部章纲草案：每章包含章节标题（title）与 80-150 字的剧情概要（summary）。
+要求：章数按卷纲信息量定（16-40 章）；相邻章之间剧情有推进关系，每章末尾有钩子；不得与前卷剧情重复。
+只输出 JSON，不要输出任何其他文字。格式：
+{"chapters":[{"title":"章节标题","summary":"剧情概要"}]}`;
+
+/** 整卷铺出章纲草案（outline 任务路由）：草案无状态，落库由路由层批量写入 draft 状态 */
+export async function proposeChapterOutlines(llm: LLMProvider, ctx: ChapterOutlineAutofillContext): Promise<ChapterOutlineDraftResult> {
+  const { book, volume } = ctx;
+  const lines = [
+    contractLine(book),
+    `【本卷】《${volume.title}》概述：${volume.summary || '（无）'}`,
+    ctx.priorVolumes.length > 0
+      ? `【前卷概要】${ctx.priorVolumes.map((v, i) => `第${i + 1}卷《${v.title}》约${v.chapterCount}章：${v.summary || '（无）'}`).join('；')}`
+      : '【前卷概要】无，这是本书第一卷',
+  ];
+  const skeleton = skeletonLine(ctx.skeletonText);
+  if (skeleton) lines.push(skeleton);
+
+  const { content, model } = await completeOutline(llm, AUTOFILL_PROMPT, lines.join('\n'), 0.7);
+  return { chapters: parseChapterOutlineDrafts(content), model };
+}
+
+/** 解析章纲草案：数量按卷纲自定（≥5 有效否则失败，上限 60 截断）；复用章纲展开的字段清洗 */
+export function parseChapterOutlineDrafts(content: string): ChapterOutlineDraft[] {
+  return parseProposalOptions(content, sanitizeOption, '章纲草案', {
+    key: 'chapters',
+    min: MIN_CHAPTER_OUTLINES,
+    max: MAX_CHAPTER_OUTLINES,
+  });
 }

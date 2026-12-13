@@ -92,3 +92,50 @@ test('卷纲 AI 生成：书内引用 skeleton 素材时参照开关可见（#13
     await ctx.dispose();
   }
 });
+
+test('章纲整卷铺排：空卷可点、非空卷禁用、无 LLM 错误可见（#141）', async ({ page }) => {
+  const ctx = await api();
+  const book = await (await ctx.post('/api/books', { data: { title: 'e2e铺排书' } })).json();
+  const v1 = await (await ctx.post(`/api/books/${book.id}/outlines/volumes`, { data: { title: '第一卷', summary: '开局' } })).json();
+  await ctx.post(`/api/books/${book.id}/outlines/volumes/${v1.id}/chapters`, { data: { title: '第一章', summary: '手铺的一章' } });
+  const v2 = await (await ctx.post(`/api/books/${book.id}/outlines/volumes`, { data: { title: '第二卷', summary: '空卷' } })).json();
+
+  try {
+    await page.goto(`/#/books/${book.id}/outline`);
+    const panel2 = page.locator('.panel', { hasText: '空卷' });
+    await expect(panel2.getByRole('button', { name: 'AI 铺排章纲' })).toBeEnabled();
+    const panel1 = page.locator('.panel', { hasText: '第一卷' });
+    await expect(panel1.getByRole('button', { name: 'AI 铺排章纲' })).toBeDisabled();
+
+    // 空卷点击 → 无 LLM → 错误信息可见
+    await panel2.getByRole('button', { name: 'AI 铺排章纲' }).click();
+    await expect(page.getByText(/尚未配置可用的模型路由/)).toBeVisible({ timeout: 8_000 });
+  } finally {
+    await ctx.delete(`/api/books/${book.id}`);
+    await ctx.dispose();
+  }
+});
+
+test('批准全部草稿：确认后卷内草稿全部转已批准（#141）', async ({ page }) => {
+  const ctx = await api();
+  const book = await (await ctx.post('/api/books', { data: { title: 'e2e批准书' } })).json();
+  const v1 = await (await ctx.post(`/api/books/${book.id}/outlines/volumes`, { data: { title: '第一卷', summary: '开局' } })).json();
+  await ctx.post(`/api/books/${book.id}/outlines/volumes/${v1.id}/chapters`, { data: { title: '第一章', summary: '草稿甲' } });
+  await ctx.post(`/api/books/${book.id}/outlines/volumes/${v1.id}/chapters`, { data: { title: '第二章', summary: '草稿乙' } });
+
+  try {
+    await page.goto(`/#/books/${book.id}/outline`);
+    const panel1 = page.locator('.panel', { hasText: '第一卷' });
+    await panel1.getByRole('button', { name: '批准全部草稿' }).click();
+    // D8 ConfirmDialog 语义锚
+    const dialog = page.locator('.modal-panel', { hasText: '批准全部草稿' });
+    await expect(dialog.getByText(/全部 2 条草稿章纲/)).toBeVisible();
+    await dialog.getByRole('button', { name: '全部批准' }).click();
+    // 两章均转已批准（用状态徽章类名精确匹配——页头流转说明文字也含「已批准/草稿」字样）
+    await expect(panel1.locator('.badge-status-approved')).toHaveCount(2);
+    await expect(panel1.locator('.badge-status-draft')).toHaveCount(0, { timeout: 8_000 });
+  } finally {
+    await ctx.delete(`/api/books/${book.id}`);
+    await ctx.dispose();
+  }
+});

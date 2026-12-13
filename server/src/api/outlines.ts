@@ -6,7 +6,7 @@ import type { DB } from '../db/open';
 import { resolveRoute } from '../llm/resolver';
 import { RouteNotConfiguredError } from '../llm/routed';
 import type { LLMProvider } from '../llm/types';
-import { expandChapterOutline, OutlineParseError, proposeVolumes } from '../outlines/expand';
+import { expandChapterOutline, OutlineParseError, proposeChapterOutlines, proposeVolumes } from '../outlines/expand';
 import {
   createChapterOutline,
   createVolume,
@@ -53,6 +53,18 @@ function mapOutlineError(cause: unknown): unknown {
 /** 卷方案参照骨骼的文本截断上限（骨骼为紧凑结构文本，远小于该预算） */
 const SKELETON_REF_MAX_CHARS = 4_000;
 
+/** 参照骨骼文本：本书引用的最新 skeleton 生效视图（含覆写）正文 + payload 结构字段；开关关/无引用返回 undefined */
+function skeletonRefText(db: DB, bookId: number, useRefSkeleton: boolean): string | undefined {
+  if (!useRefSkeleton) return undefined;
+  const reference = getLatestSkeletonReference(db, bookId);
+  if (!reference) return undefined;
+  const payloadText = Object.entries(reference.effective.payload)
+    .filter(([, value]) => value.trim() !== '')
+    .map(([key, value]) => `${key}=${value}`)
+    .join('；');
+  return [reference.effective.content, payloadText].filter((part) => part !== '').join('\n').slice(0, SKELETON_REF_MAX_CHARS);
+}
+
 /** 第五组路由：两级大纲（卷纲/章纲 CRUD + 状态机 + 章纲 AI 多方案展开 + 卷纲 AI 生成），LLM 走 outline 任务路由 */
 export function outlinesRoutes(deps: { db: DB; llm: LLMProvider }) {
   const { db, llm } = deps;
@@ -86,19 +98,48 @@ export function outlinesRoutes(deps: { db: DB; llm: LLMProvider }) {
         summary: volume.summary,
         chapterCount: volume.chapters.length,
       }));
-      // 参照文本 = 书内生效视图（含人工覆写）的正文 + payload 结构字段，注入前截断
-      let skeletonText: string | undefined;
-      if (useRefSkeleton) {
-        const reference = getLatestSkeletonReference(db, bookId);
-        if (reference) {
-          const payloadText = Object.entries(reference.effective.payload)
-            .filter(([, value]) => value.trim() !== '')
-            .map(([key, value]) => `${key}=${value}`)
-            .join('；');
-          skeletonText = [reference.effective.content, payloadText].filter((part) => part !== '').join('\n').slice(0, SKELETON_REF_MAX_CHARS);
-        }
+      return c.json(await proposeVolumes(llm, { book, existingVolumes, skeletonText: skeletonRefText(db, bookId, useRefSkeleton), hint }));
+    } catch (cause) {
+      throw mapOutlineError(cause);
+    }
+  });
+
+  // 整卷铺排（issue #141，Q8=A）：仅空卷；生成+批量落 draft 单事务，页面批量把关
+  app.post('/books/:id/outlines/volumes/:volumeId/chapter-proposals', async (c) => {
+    try {
+      const bookId = parseId(c.req.param('id'));
+      const volumeId = parseId(c.req.param('volumeId'));
+      const book = requireBook(db, bookId, c.req.param('id'));
+      const { useRefSkeleton } = parseBody(z.object({ useRefSkeleton: z.boolean() }).strict(), await readJson(c));
+
+      const tree = getOutlineTree(db, bookId);
+      const volumeIndex = tree.volumes.findIndex((volume) => volume.id === volumeId);
+      if (volumeIndex === -1) throw new HttpError(404, `卷纲 ${volumeId} 不存在`);
+      if (!resolveRoute(db, 'outline')) throw new RouteNotConfiguredError('outline');
+      const volume = tree.volumes[volumeIndex]!;
+      if (volume.chapters.length > 0) {
+        throw new HttpError(409, `本卷已有 ${volume.chapters.length} 条章纲，铺排仅适用于空卷`);
       }
-      return c.json(await proposeVolumes(llm, { book, existingVolumes, skeletonText, hint }));
+
+      const priorVolumes = tree.volumes.slice(0, volumeIndex).map((prior) => ({
+        title: prior.title,
+        summary: prior.summary,
+        chapterCount: prior.chapters.length,
+      }));
+      const result = await proposeChapterOutlines(llm, {
+        book,
+        volume: { title: volume.title, summary: volume.summary },
+        priorVolumes,
+        skeletonText: skeletonRefText(db, bookId, useRefSkeleton),
+      });
+
+      // 单事务批量落 draft（部分失败整体回滚，不留半卷）；事务内复核空卷（外层检查与落库之间的并发铺排 TOCTOU）
+      const created = db.transaction(() => {
+        const existing = db.prepare('SELECT COUNT(*) AS n FROM chapter_outlines WHERE volume_id = ?').get(volumeId) as { n: number };
+        if (existing.n > 0) throw new HttpError(409, '本卷已有章纲（并发铺排），请刷新后查看');
+        return result.chapters.map((chapter) => createChapterOutline(db, bookId, volumeId, chapter));
+      })();
+      return c.json({ created, count: created.length, model: result.model }, 201);
     } catch (cause) {
       throw mapOutlineError(cause);
     }

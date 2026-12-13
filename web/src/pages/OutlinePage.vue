@@ -16,9 +16,15 @@ const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = u
 
 const route = useRoute();
 const bookId = computed(() => Number(route.params.id));
+/** 大纲树里的卷（Volume + 下挂章纲）——铺排/批量批准的操作对象 */
+type TreeVolume = OutlineTree['volumes'][number];
 
 // 卷纲 AI 生成（issue #139）：骨骼参照开关仅本书引用含 skeleton 素材时展示
 const proposalVisible = ref(false);
+// 整卷铺排忙状态（issue #141）：同一时刻只铺一卷
+const autofillingVolumeId = ref<number | null>(null);
+// 批量批准忙状态：同一卷防重复点击
+const approvingVolumeId = ref<number | null>(null);
 const useRefSkeleton = ref(false);
 const hasSkeletonMaterial = ref(false);
 
@@ -135,6 +141,50 @@ async function saveEditor(value: { title: string; summary: string }) {
   }
 }
 
+/** 整卷铺排（issue #141）：仅空卷可用；生成+落 draft 一步完成，页面批量把关 */
+async function autofillChapters(volume: TreeVolume) {
+  if (volume.chapters.length > 0 || autofillingVolumeId.value !== null) return;
+  autofillingVolumeId.value = volume.id;
+  actionError.value = null;
+  try {
+    await api.post(`/api/books/${bookId.value}/outlines/volumes/${volume.id}/chapter-proposals`, {
+      useRefSkeleton: useRefSkeleton.value,
+    });
+    await load();
+  } catch (cause) {
+    actionError.value = errorMessage(cause);
+  } finally {
+    autofillingVolumeId.value = null;
+  }
+}
+
+/** 批量批准：卷内全部 draft 章纲逐条走既有状态接口（顺序执行，任一失败中断并提示） */
+async function approveAllDrafts(volume: TreeVolume) {
+  const drafts = volume.chapters.filter((chapter) => chapter.status === 'draft');
+  if (drafts.length === 0 || approvingVolumeId.value !== null) return;
+  approvingVolumeId.value = volume.id;
+  if (
+    !(await confirmAction({
+      title: '批准全部草稿',
+      message: `将批准本卷全部 ${drafts.length} 条草稿章纲。批准后可继续锁定，锁定前仍可编辑。`,
+      confirmText: '全部批准',
+    }))
+  )
+    return;
+  actionError.value = null;
+  try {
+    for (const chapter of drafts) {
+      await api.post(`/api/books/${bookId.value}/outlines/chapters/${chapter.id}/status`, { status: 'approved' });
+    }
+    await load();
+  } catch (cause) {
+    actionError.value = errorMessage(cause);
+    await load();
+  } finally {
+    approvingVolumeId.value = null;
+  }
+}
+
 /** 状态流转：草稿→已批准→锁定；锁定后仅可显式解锁。锁定/解锁是显式操作，需确认 */
 async function transition(chapter: ChapterOutline, to: OutlineStatus) {
   if (to === 'locked' && !(await confirmAction({ title: '锁定章纲', message: `锁定「${chapter.title}」？锁定的章纲不可再被编辑或删除，解锁需显式操作。`, confirmText: '锁定' }))) return;
@@ -196,7 +246,7 @@ onMounted(load);
         <div class="panel-head">
           <h2>卷纲（{{ tree.volumes.length }}）</h2>
           <div class="outline-actions">
-            <label v-if="hasSkeletonMaterial" class="checkbox-label" title="生成时参照本书引用的书骨骼（节奏方法论，不复用专有名词）">
+            <label v-if="hasSkeletonMaterial" class="checkbox-label" title="生成卷纲/铺排章纲时参照本书引用的书骨骼（节奏方法论，不复用专有名词）">
               <input v-model="useRefSkeleton" type="checkbox" /> 参照拆书骨骼
             </label>
             <button class="btn" type="button" @click="proposalVisible = true">AI 生成卷纲</button>
@@ -216,6 +266,24 @@ onMounted(load);
             <p v-if="volume.summary" class="muted">{{ volume.summary }}</p>
           </div>
           <div class="outline-actions">
+            <button
+              class="btn"
+              type="button"
+              :disabled="volume.chapters.length > 0 || autofillingVolumeId !== null"
+              :title="volume.chapters.length > 0 ? '铺排仅适用于空卷；已有章纲可逐条编辑或 AI 展开' : '按卷纲一次性铺出整卷章纲草案（草稿态），随后可批量把关'"
+              @click="autofillChapters(volume)"
+            >
+              {{ autofillingVolumeId === volume.id ? '铺排中……' : 'AI 铺排章纲' }}
+            </button>
+            <button
+              v-if="volume.chapters.some((chapter) => chapter.status === 'draft')"
+              class="btn"
+              type="button"
+              :disabled="approvingVolumeId === volume.id"
+              @click="approveAllDrafts(volume)"
+            >
+              {{ approvingVolumeId === volume.id ? '批准中……' : '批准全部草稿' }}
+            </button>
             <button class="btn" type="button" @click="openChapterEditor('create', volume)">新增章纲</button>
             <button class="btn" type="button" @click="openVolumeEditor('edit', volume)">编辑卷</button>
             <button class="btn btn-danger-ghost" type="button" @click="removeVolume(volume)">删除卷</button>
