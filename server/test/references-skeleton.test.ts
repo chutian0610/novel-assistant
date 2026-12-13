@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { configureRoute, createTestApp, extractQueue, extractResult, seedMaterial, seedReference, type TestExtractionItem } from './helpers';
 
 const SKELETON_PAYLOAD = {
@@ -64,6 +64,142 @@ it('全书骨骼提取：全书章节进 prompt，产出「全书」条目进队
 
   const queue = await extractQueue(env.request, reference.id, 'pending');
   expect(queue.items.some((i) => i.id === item.id)).toBe(true);
+});
+
+// ---------- 混合输入（issue #122）：已抽取章节用条目,未抽取章节回退开头片段 ----------
+
+/** 逐章抽取第一章产出 trope/setting 条目（供骨骼混合输入用） */
+async function seedChapterEntries(env: ReturnType<typeof createTestApp>, referenceId: number): Promise<void> {
+  env.llm.script.respondSequence = {
+    extract: [
+      extractResult([
+        { type: 'trope', title: '灭门开局', content: '主角开场被卷入灭门之祸。', payload: { structure: '危机前置' } },
+        { type: 'setting', title: '玄天宗', content: '北境头号宗门。', payload: { category: '势力' } },
+      ]),
+    ],
+  };
+  const run = await env.request.post(`/api/references/${referenceId}/extract`, { limit: 1 });
+  expect(run.status).toBe(200);
+}
+
+it('骨骼混合输入：已抽取章用条目、未抽取章用开头片段，scope 如实标注（#122）', async () => {
+  const env = createTestApp();
+  await configureRoute(env.request, 'extract');
+  const reference = await seedReference(env.request, [
+    { title: '第一章 北境', content: '北境的雪原上，少年第一次握剑。' },
+    { title: '第二章 游历', content: '外出游历遇险。' },
+  ]);
+  await seedChapterEntries(env, reference.id);
+  env.llm.script.respondSequence = {
+    extract: [extractResult([{ type: 'skeleton', title: '全书骨骼', content: '结构。', payload: SKELETON_PAYLOAD }])],
+  };
+
+  const res = await env.request.post(`/api/references/${reference.id}/extract-skeleton`, {});
+  expect(res.status).toBe(201);
+  const prompt = env.llm.calls.at(-1)!.req.messages.map((m) => m.content).join('\n');
+  // 已抽取章：条目进 prompt,其正文开头不再出现
+  expect(prompt).toContain('〔trope〕灭门开局：主角开场被卷入灭门之祸。');
+  expect(prompt).toContain('〔setting〕玄天宗：北境头号宗门。');
+  expect(prompt).not.toContain('北境的雪原上');
+  // 未抽取章：回退开头片段
+  expect(prompt).toContain('外出游历遇险');
+  // scope 如实标注输入构成
+  expect(prompt).toContain('1 章为抽取条目');
+  expect(prompt).toContain('1 章为开头片段');
+  expect(prompt).not.toContain('等距采样'); // 2 章全保留,未触发采样
+});
+
+it('骨骼纯条目输入：全部章节抽取后 prompt 无开头片段、scope 无采样表述（#122）', async () => {
+  const env = createTestApp();
+  await configureRoute(env.request, 'extract');
+  const reference = await seedReference(env.request, [
+    { title: '第一章 北境', content: '北境的雪原上，少年第一次握剑。' },
+    { title: '第二章 游历', content: '外出游历遇险。' },
+  ]);
+  env.llm.script.respondSequence = {
+    extract: [
+      extractResult([{ type: 'trope', title: '灭门开局', content: '主角开场被卷入灭门之祸。', payload: {} }]),
+      extractResult([{ type: 'trope', title: '游历遇险', content: '外出游历遭遇伏击。', payload: {} }]),
+    ],
+  };
+  const run = await env.request.post(`/api/references/${reference.id}/extract`, { limit: 5 });
+  expect(run.status).toBe(200);
+  expect(run.body.remaining).toBe(0);
+  env.llm.script.respondSequence = {
+    extract: [extractResult([{ type: 'skeleton', title: '全书骨骼', content: '结构。', payload: SKELETON_PAYLOAD }])],
+  };
+
+  await env.request.post(`/api/references/${reference.id}/extract-skeleton`, {});
+  const prompt = env.llm.calls.at(-1)!.req.messages.map((m) => m.content).join('\n');
+  expect(prompt).toContain('〔trope〕游历遇险：外出游历遭遇伏击。');
+  expect(prompt).not.toContain('北境的雪原上');
+  expect(prompt).not.toContain('外出游历遇险'); // 章题留在标题行,正文片段不再出现
+  expect(prompt).toContain('2 章为抽取条目');
+  expect(prompt).not.toContain('章为开头片段');
+});
+
+it('骨骼输入含 rejected 条目：拒绝只影响入库,不影响章节事件信息（#122）', async () => {
+  const env = createTestApp();
+  await configureRoute(env.request, 'extract');
+  const reference = await seedReference(env.request, [
+    { title: '第一章 北境', content: '北境的雪原上。' },
+    { title: '第二章 游历', content: '外出游历遇险。' },
+  ]);
+  await seedChapterEntries(env, reference.id);
+  const item = (await extractQueue(env.request, reference.id, 'pending')).items[0] as TestExtractionItem;
+  expect((await env.request.post(`/api/extractions/${item.id}/reject`, {})).status).toBe(200);
+  env.llm.script.respondSequence = {
+    extract: [extractResult([{ type: 'skeleton', title: '全书骨骼', content: '结构。', payload: SKELETON_PAYLOAD }])],
+  };
+
+  await env.request.post(`/api/references/${reference.id}/extract-skeleton`, {});
+  const prompt = env.llm.calls.at(-1)!.req.messages.map((m) => m.content).join('\n');
+  expect(prompt).toContain('〔trope〕灭门开局'); // rejected 条目仍作为该章事件输入
+});
+
+it('条目优先占预算：条目挤压下片段预览按剩余缩减并如实标注（#122）', async () => {
+  const env = createTestApp();
+  await configureRoute(env.request, 'extract');
+  const reference = await seedReference(env.request, [
+    { title: '第一章 北境', content: '北境的雪原上。' },
+    { title: '第二章 游历', content: 'B'.repeat(600) },
+  ]);
+  // 巨型条目(约 2.3 万字符)直接挤爆默认 24k 预算 → 第二章 preview 缩到下限 120
+  env.llm.script.respondSequence = {
+    extract: [extractResult([{ type: 'trope', title: '灭门开局', content: '事'.repeat(25_000), payload: {} }])],
+  };
+  expect((await env.request.post(`/api/references/${reference.id}/extract`, { limit: 1 })).status).toBe(200);
+  env.llm.script.respondSequence = {
+    extract: [extractResult([{ type: 'skeleton', title: '全书骨骼', content: '结构。', payload: SKELETON_PAYLOAD }])],
+  };
+
+  await env.request.post(`/api/references/${reference.id}/extract-skeleton`, {});
+  const prompt = env.llm.calls.at(-1)!.req.messages.map((m) => m.content).join('\n');
+  expect(prompt).toContain('每章预览已缩减至 120 字'); // 缩到下限并如实标注
+  expect(prompt).not.toContain('B'.repeat(400)); // 未足额给 400 字
+  expect(prompt).toContain('事'.repeat(25_000)); // 条目足额保留(条目优先,超支不硬截)
+});
+
+it('混合输入下未抽章超采样上限时标注等距采样（#122）', async () => {
+  const env = createTestApp();
+  await configureRoute(env.request, 'extract');
+  // 默认分章规则按「第X章(汉字/数字) + 副题」识别标题行;content 不得以章题模式开头,否则被吞成标题章
+  const d = '零一二三四五六七八九';
+  const intToCn = (n: number): string =>
+    n < 10 ? d[n]! : n === 10 ? '十' : n < 20 ? `十${d[n % 10]}` : `${d[Math.floor(n / 10)]}十${n % 10 ? d[n % 10] : ''}`;
+  const reference = await seedReference(
+    env.request,
+    Array.from({ length: 70 }, (_, i) => ({ title: `第${intToCn(i + 1)}章 场次`, content: `场面${i + 1}的正文内容。` }))
+  );
+  await seedChapterEntries(env, reference.id); // 仅第一章有条目 → 69 章未抽 → 采样 60
+  env.llm.script.respondSequence = {
+    extract: [extractResult([{ type: 'skeleton', title: '全书骨骼', content: '结构。', payload: SKELETON_PAYLOAD }])],
+  };
+
+  await env.request.post(`/api/references/${reference.id}/extract-skeleton`, {});
+  const prompt = env.llm.calls.at(-1)!.req.messages.map((m) => m.content).join('\n');
+  expect(prompt).toContain('1 章为抽取条目');
+  expect(prompt).toContain('60 章为开头片段（等距采样）');
 });
 
 it('全书骨骼提取：已有待确认骨骼时 409；LLM 产出残缺骨骼时 502 且不产生条目', async () => {

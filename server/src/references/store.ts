@@ -266,6 +266,29 @@ export function listExtractionItems(db: DB, referenceId: number, status?: Extrac
   return { items: rows.map((row) => toExtractionRecord(db, row)), total: rows.length };
 }
 
+/** 骨骼 digest 的单章条目（issue #122）：逐章抽取产出的 trope/setting。含 rejected——拒绝只影响入库，
+ * 不影响「该章讲了什么」的事件信息。无 chapter_id 的全书级条目（骨骼/仿写）不参与。 */
+export interface ChapterDigestEntry {
+  type: 'trope' | 'setting';
+  title: string;
+  content: string;
+}
+
+export function listChapterEntries(db: DB, referenceId: number): Map<number, ChapterDigestEntry[]> {
+  const rows = db
+    .prepare(
+      "SELECT chapter_id, type, title, content FROM extraction_items WHERE reference_id = ? AND chapter_id IS NOT NULL AND type IN ('trope','setting') ORDER BY chapter_id ASC, id ASC"
+    )
+    .all(referenceId) as { chapter_id: number; type: string; title: string; content: string }[];
+  const grouped = new Map<number, ChapterDigestEntry[]>();
+  for (const row of rows) {
+    const entries = grouped.get(row.chapter_id) ?? [];
+    entries.push({ type: row.type as ChapterDigestEntry['type'], title: row.title, content: row.content });
+    grouped.set(row.chapter_id, entries);
+  }
+  return grouped;
+}
+
 /** 该书是否已有待确认的全书级骨骼条目（避免重复触发全书提取） */
 export function hasPendingBookSkeleton(db: DB, referenceId: number): boolean {
   const row = db

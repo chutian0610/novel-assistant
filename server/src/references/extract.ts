@@ -4,7 +4,7 @@ import { RouteNotConfiguredError } from '../llm/routed';
 import { LLMError, STRUCTURED_MAX_TOKENS, type ChatRequest, type LLMProvider } from '../llm/types';
 import { MATERIAL_TYPES, PAYLOAD_FIELDS, type MaterialPayload, type MaterialType } from '../materials/store';
 import type { DB } from '../db/open';
-import { insertExtractionItems, markChapterDone, pendingChapters, remainingChapterCount, type ChapterRecord } from './store';
+import { insertExtractionItems, markChapterDone, pendingChapters, remainingChapterCount, type ChapterDigestEntry, type ChapterRecord } from './store';
 
 /** 单章最多入队条数，约束异常 LLM 输出的规模 */
 const MAX_ITEMS_PER_CHAPTER = 20;
@@ -108,17 +108,17 @@ const SKELETON_CHAPTER_PREVIEW = 400;
  * 防止小 ctx 模型（ollama 默认 4k/16k）输入截断后模型跟丢任务复读原文。超限按比例缩减每章预览字数。 */
 const SKELETON_PROMPT_CHAR_BUDGET = Number(process.env.SKELETON_PROMPT_CHAR_BUDGET) || 24_000;
 
-const SKELETON_PROMPT = `你是网文结构分析师。根据参考书的章节标题与开头片段，提炼整本书的书骨骼：节奏曲线（pacingCurve）、卷纲结构（volumeStructure）、人物原型（archetypes），三个字段都不得为空。
+const SKELETON_PROMPT = `你是网文结构分析师。根据参考书的章节要点（抽取条目〔trope〕〔setting〕）或开头片段，提炼整本书的书骨骼：节奏曲线（pacingCurve）、卷纲结构（volumeStructure）、人物原型（archetypes），三个字段都不得为空。
 只输出 JSON，不要输出任何其他文字。格式：
 {"materials":[{"type":"skeleton","title":"一句话概括该书结构","content":"结构方法论描述","payload":{"pacingCurve":"...","volumeStructure":"...","archetypes":"..."}}]}`;
 
 export type BookSkeletonDraft = ExtractedMaterial & { type: 'skeleton' };
 
-/** 按字符预算计算每章预览字数：预算内按 SKELETON_CHAPTER_PREVIEW 足额给；超限按比例缩减（下限 120 字符，
- * 缩到下限仍超则减少章数）。返回实际采用的预览字数（章节条数不变——保住全书结构视野优先）。 */
-export function resolvePreviewChars(chapterCount: number): number {
+/** 按字符预算计算每章预览字数：预算内按 SKELETON_CHAPTER_PREVIEW 足额给；超限按比例缩减（下限 120 字符）。
+ * reservedChars 为条目部分已占用的预算（issue #122 条目优先,片段按剩余均分）。返回实际采用的预览字数。 */
+export function resolvePreviewChars(chapterCount: number, reservedChars = 0): number {
   const titleAllowance = chapterCount * 20; // 每章标题行【】+分隔的粗估
-  const budget = SKELETON_PROMPT_CHAR_BUDGET - titleAllowance;
+  const budget = SKELETON_PROMPT_CHAR_BUDGET - titleAllowance - reservedChars;
   const proportional = Math.floor(budget / chapterCount);
   return Math.max(120, Math.min(SKELETON_CHAPTER_PREVIEW, proportional));
 }
@@ -135,22 +135,61 @@ function sampleSkeletonChapters(chapters: ChapterRecord[]): ChapterRecord[] {
   return picked;
 }
 
-/** 从全书章节（标题 + 开头片段）提取结构完整的书骨骼；产出缺任一必备键视为失败。
- * 超长书全书均匀采样 N 章（issue #77），prompt 中如实标注采样范围与预览缩减情况，避免上下文与「全书」表述不符。 */
-export async function extractBookSkeleton(llm: LLMProvider, chapters: ChapterRecord[]): Promise<BookSkeletonDraft> {
-  const digestChapters = sampleSkeletonChapters(chapters);
-  const previewChars = resolvePreviewChars(digestChapters.length);
+/** 单章条目段：〔trope〕标题:content〔setting〕标题:content（紧凑单行） */
+function entryDigest(entries: ChapterDigestEntry[]): string {
+  return entries.map((entry) => `〔${entry.type}〕${entry.title}：${entry.content}`).join('');
+}
+
+/** 从全书章节提取结构完整的书骨骼；产出缺任一必备键视为失败。
+ * 输入混合策略（issue #122）：已抽取章节用其 trope/setting 条目（完整事件流）,
+ * 未抽取章节回退开头片段采样（issue #77 等距采样,纯采样态行为与现状完全一致）。
+ * 条目优先占预算（issue #122）：片段预览按「预算 − 条目部分」均分;缩到下限仍超则告警不硬截
+ * （条目硬截会破坏单章语义,云模型上下文远大于保守预算）。prompt 如实标注输入构成。 */
+export async function extractBookSkeleton(
+  llm: LLMProvider,
+  chapters: ChapterRecord[],
+  chapterEntries: Map<number, ChapterDigestEntry[]>
+): Promise<BookSkeletonDraft> {
+  // 过滤时带出条目,消除 get 处的非空断言
+  const entryChapters = chapters.flatMap((chapter) => {
+    const entries = chapterEntries.get(chapter.id);
+    return entries ? [{ chapter, entries }] : [];
+  });
+  const entryPart = entryChapters
+    .map(({ chapter, entries }) => `【${chapter.title}】\n${entryDigest(entries)}`)
+    .join('\n\n');
+  const entryChars = entryChapters.reduce(
+    (sum, { chapter, entries }) => sum + `【${chapter.title}】\n`.length + entryDigest(entries).length,
+    0
+  );
+  const unextractedCount = chapters.length - entryChapters.length;
+  // 采样上限只作用于开头片段组——条目紧凑,全保留以维持完整事件流
+  const sampledChapters = sampleSkeletonChapters(chapters.filter((chapter) => !chapterEntries.has(chapter.id)));
+  const previewChars = resolvePreviewChars(sampledChapters.length, entryChars);
   const previewTruncated = previewChars < SKELETON_CHAPTER_PREVIEW;
-  const digest = digestChapters
+  const previewPart = sampledChapters
     .map((chapter) => `【${chapter.title}】\n${chapter.content.slice(0, previewChars)}`)
     .join('\n\n');
+  const digest = [entryPart, previewPart].filter((part) => part !== '').join('\n\n');
+  const totalChars = digest.length;
+  // 纯采样态 scope 与现状（#77）逐字一致;混合态如实标注两种输入构成
   const scope =
-    digestChapters.length === chapters.length
-      ? `全书 ${chapters.length} 章`
-      : `全书 ${chapters.length} 章均匀采样 ${digestChapters.length} 章`;
-  if (previewTruncated) {
+    entryChapters.length === 0
+      ? sampledChapters.length === chapters.length
+        ? `全书 ${chapters.length} 章`
+        : `全书 ${chapters.length} 章均匀采样 ${sampledChapters.length} 章`
+      : [
+          `全书 ${chapters.length} 章`,
+          `${entryChapters.length} 章为抽取条目`,
+          sampledChapters.length > 0
+            ? `${sampledChapters.length} 章为开头片段${sampledChapters.length < unextractedCount ? '（等距采样）' : ''}`
+            : null,
+        ]
+          .filter(Boolean)
+          .join('，');
+  if (previewTruncated || totalChars > SKELETON_PROMPT_CHAR_BUDGET) {
     console.warn(
-      `[skeleton] 输入超字符预算，每章预览缩减至 ${previewChars} 字符（原 ${SKELETON_CHAPTER_PREVIEW}）——当前模型上下文可能不足，产出质量可能下降`
+      `[skeleton] 输入约 ${totalChars} 字符（预算 ${SKELETON_PROMPT_CHAR_BUDGET}${previewTruncated ? `，片段预览已缩减至 ${previewChars} 字` : ''}）——当前模型上下文可能不足，产出质量可能下降`
     );
   }
   const request: ChatRequest = {
