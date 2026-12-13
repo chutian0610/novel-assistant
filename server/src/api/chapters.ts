@@ -179,7 +179,9 @@ export function chaptersRoutes(deps: { db: DB; llm: LLMProvider }) {
     requireBook(db, bookId, c.req.param('id'));
     // 互斥判定：suspended 一律阻塞（等作者裁决）；running 仅当 updated_at 距今 <10 分钟视为
     // 「另一个 batch 正在写」——超过 10 分钟的 running 是进程中断留下的陈旧断点，放行续跑
-    // （issue #63 的锁不能误伤断点续跑：V4 实验实录，会话中断后 draft/running 断点被锁挡死）
+    // （issue #63 的锁不能误伤断点续跑：V4 实验实录，会话中断后 draft/running 断点被锁挡死）。
+    // 比较必须走 julianday：库内时间戳是 ISO 格式（字面 'T' 分隔），与 datetime('now') 的空格
+    // 格式做文本比较时 'T'>' ' 恒判新鲜，陈旧断点当天永远无法续跑（#157）
     const activeSuspended = db
       .prepare("SELECT idx, stage FROM pipeline_runs WHERE book_id = ? AND status = 'suspended' ORDER BY idx LIMIT 1")
       .get(bookId) as { idx: number; stage: string } | undefined;
@@ -197,17 +199,18 @@ export function chaptersRoutes(deps: { db: DB; llm: LLMProvider }) {
       );
     }
     requireNoActiveTask(bookId);
-    const staleRunning = db
+    // 「活跃 running」= 10 分钟内有写入（命中即拒绝）；未命中即陈旧断点，放行续跑
+    const activeRunning = db
       .prepare(
         `SELECT idx, stage FROM pipeline_runs
          WHERE book_id = ? AND status = 'running'
-           AND updated_at >= datetime('now', '-10 minutes') ORDER BY idx LIMIT 1`
+           AND julianday(updated_at) >= julianday('now', '-10 minutes') ORDER BY idx LIMIT 1`
       )
       .get(bookId) as { idx: number; stage: string } | undefined;
-    if (staleRunning) {
+    if (activeRunning) {
       throw new HttpError(
         409,
-        `第 ${staleRunning.idx} 章正在生成中（${staleRunning.stage}，10 分钟内有活动）：并发连跑已拒绝；若确认无 batch 在跑，请等几分钟让活跃判定过期后重试`
+        `第 ${activeRunning.idx} 章正在生成中（${activeRunning.stage}，10 分钟内有活动）：并发连跑已拒绝；若确认无 batch 在跑，请等几分钟让活跃判定过期后重试`
       );
     }
     return c.json({ runId: startBatchTask(db, llm, bookId) }, 202);
