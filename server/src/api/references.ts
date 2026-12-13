@@ -1,7 +1,16 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { adaptBookSkeleton, extractBookSkeleton, ExtractionParseError, runExtraction, type BookSkeletonDraft } from '../references/extract';
-import { decodeReferenceText, parseEpub, splitTxtChapters } from '../references/split';
+import {
+  compileTitlePattern,
+  decodeReferenceText,
+  matchTitleLines,
+  parseEpub,
+  SplitTimeoutError,
+  splitTxtChapters,
+  splitTxtChaptersFromMatched,
+  type SplitResult,
+} from '../references/split';
 import {
   archiveExtractionItem,
   deleteReference,
@@ -32,6 +41,11 @@ const MAX_TXT_BYTES = 20 * 1024 * 1024;
 const MAX_EPUB_BYTES = 50 * 1024 * 1024;
 /** 上限的 MB 数：413 文案与前端提示共用同一口径，避免两处漂移 */
 const MAX_TXT_MB = MAX_TXT_BYTES / (1024 * 1024);
+const MAX_EPUB_MB = MAX_EPUB_BYTES / (1024 * 1024);
+/** 自定义分章正则长度上限与预览返回的章节数/片段截断（issue #116） */
+const MAX_PATTERN_CHARS = 500;
+const PREVIEW_CHAPTER_LIMIT = 500;
+const PREVIEW_SNIPPET_CHARS = 80;
 const EXTRACTION_STATUSES = ['pending', 'accepted', 'rejected'] as const;
 
 /** 抽取/仿写服务错误 → HTTP 的统一映射：路由未配置 → 409，LLM 产出解析失败 → 502 */
@@ -39,6 +53,52 @@ function mapExtractionError(cause: unknown): unknown {
   if (cause instanceof RouteNotConfiguredError) return new HttpError(409, cause.message);
   if (cause instanceof ExtractionParseError) return new HttpError(502, cause.message);
   return cause;
+}
+
+/** 上传与预览共用的解析：大小校验 + txt 解码 / epub 解析（epub 附元数据书名） */
+async function parseReferenceFile(c: Context, format: 'txt' | 'epub'): Promise<{ text: string; title?: string }> {
+  const bytes = Buffer.from(await c.req.arrayBuffer());
+  if (bytes.length === 0) throw new HttpError(400, '上传内容为空');
+  const maxBytes = format === 'txt' ? MAX_TXT_BYTES : MAX_EPUB_BYTES;
+  if (bytes.length > maxBytes) {
+    throw new HttpError(413, `文件超过大小上限（${format === 'txt' ? `${MAX_TXT_MB}MB` : `${MAX_EPUB_MB}MB`}）`);
+  }
+  let parsed: { text: string; title?: string };
+  if (format === 'txt') {
+    parsed = { text: decodeReferenceText(bytes) };
+  } else {
+    try {
+      parsed = parseEpub(bytes);
+    } catch (cause) {
+      throw new HttpError(400, cause instanceof Error ? cause.message : '无法解析 epub 文件');
+    }
+  }
+  if (parsed.text.trim() === '') throw new HttpError(400, '上传内容为空');
+  return parsed;
+}
+
+/** 请求里的自定义分章正则（缺省空串 = 内置默认规则） */
+function titlePatternOf(c: Context): string {
+  return (c.req.query('titlePattern') ?? '').trim();
+}
+
+/** 分章（issue #116）：空串走内置默认规则；自定义正则编译校验 + worker 执行，非法正则/执行超时均映射 400 */
+async function resolveChapters(text: string, pattern: string): Promise<SplitResult> {
+  if (pattern === '') return splitTxtChapters(text);
+  if (pattern.length > MAX_PATTERN_CHARS) {
+    throw new HttpError(400, `参数 titlePattern：正则过长（上限 ${MAX_PATTERN_CHARS} 字符）`);
+  }
+  try {
+    compileTitlePattern(pattern);
+  } catch (cause) {
+    throw new HttpError(400, cause instanceof Error ? cause.message : '无效的分章正则');
+  }
+  try {
+    return splitTxtChaptersFromMatched(text, await matchTitleLines(text, pattern));
+  } catch (cause) {
+    if (cause instanceof SplitTimeoutError) throw new HttpError(400, cause.message);
+    throw cause;
+  }
 }
 
 /** 第四组路由：拆书提取（上传/分章 → 逐章抽取 → 确认队列 → 入库），LLM 走 extract 任务路由 */
@@ -51,33 +111,42 @@ export function referencesRoutes(deps: { db: DB; llm: LLMProvider }) {
   app.post('/references', async (c) => {
     const format = c.req.query('format');
     if (format !== 'txt' && format !== 'epub') throw new HttpError(400, '参数 format：应为 txt 或 epub');
-    const bytes = Buffer.from(await c.req.arrayBuffer());
-    if (bytes.length === 0) throw new HttpError(400, '上传内容为空');
-    const maxBytes = format === 'txt' ? MAX_TXT_BYTES : MAX_EPUB_BYTES;
-    if (bytes.length > maxBytes) {
-      throw new HttpError(413, `文件超过大小上限（${format === 'txt' ? `${MAX_TXT_MB}MB` : '50MB'}）`);
-    }
-
     let title = (c.req.query('title') ?? '').trim();
-    let text: string;
     if (format === 'txt') {
       if (title === '') throw new HttpError(400, '参数 title：txt 上传必须提供书名');
       if (title.length > 200) throw new HttpError(400, '参数 title：书名过长');
-      text = decodeReferenceText(bytes);
-    } else {
-      try {
-        const parsed = parseEpub(bytes);
-        text = parsed.text;
-        if (title === '') title = parsed.title ?? '未命名参考书';
-      } catch (cause) {
-        throw new HttpError(400, cause instanceof Error ? cause.message : '无法解析 epub 文件');
-      }
     }
-    if (text.trim() === '') throw new HttpError(400, '上传内容为空');
 
-    const chapters = splitTxtChapters(text).filter((chapter) => chapter.content.length > 0);
+    const parsed = await parseReferenceFile(c, format);
+    if (format === 'epub' && title === '') title = parsed.title ?? '未命名参考书';
+
+    const chapters = (await resolveChapters(parsed.text, titlePatternOf(c))).chapters.filter((chapter) => chapter.content.length > 0);
     if (chapters.length === 0) throw new HttpError(400, '未能从文件中识别出任何章节');
     return c.json(createReference(db, title, format, chapters), 201);
+  });
+
+  // 分章预览（issue #116）：dry-run 不落库，供前端确认上传前核对拆分效果与自定义正则
+  app.post('/references/preview', async (c) => {
+    const format = c.req.query('format');
+    if (format !== 'txt') throw new HttpError(400, '参数 format：预览仅支持 txt（epub 由 spine 结构托底，直接上传即可）');
+    const parsed = await parseReferenceFile(c, 'txt');
+    const result = await resolveChapters(parsed.text, titlePatternOf(c));
+    const chapters = result.chapters.filter((chapter) => chapter.content.length > 0);
+    // 与上传同口径：标题命中后全无正文（如通篇标题行）时同样拒绝，保证预览承诺 = 落库结果
+    if (chapters.length === 0) throw new HttpError(400, '未能从文件中识别出任何章节');
+    // wholeBook 由 split 层结构化标记（无任何标题命中的「全文」兜底），向前端明示以便改用自定义规则
+    const mode = result.wholeBook ? 'whole' : 'pattern';
+    return c.json({
+      mode,
+      chapterCount: chapters.length,
+      totalChars: chapters.reduce((sum, chapter) => sum + chapter.content.length, 0),
+      truncated: chapters.length > PREVIEW_CHAPTER_LIMIT,
+      chapters: chapters.slice(0, PREVIEW_CHAPTER_LIMIT).map((chapter) => ({
+        title: chapter.title,
+        chars: chapter.content.length,
+        preview: chapter.content.slice(0, PREVIEW_SNIPPET_CHARS),
+      })),
+    });
   });
 
   app.get('/references', (c) => c.json(listReferences(db)));

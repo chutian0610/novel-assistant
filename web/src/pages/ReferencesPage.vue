@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import { api, errorMessage } from '../api';
-import type { ReferenceBook, ReferenceListResponse } from '../types';
+import type { ReferenceBook, ReferenceListResponse, SplitPreviewResponse } from '../types';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import { useConfirm } from '../composables/useModal';
 import { formatTime } from '../utils/format';
@@ -12,9 +12,21 @@ const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = u
 const actionError = ref<string | null>(null);
 
 const fileInput = ref<HTMLInputElement | null>(null);
+const fileName = ref('');
 const bookTitle = ref('');
 const uploading = ref(false);
 const uploadError = ref<string | null>(null);
+// 分章规则与预览（#116）：txt 上传前先预览拆分效果，确认后再落库
+const splitMode = ref<'default' | 'custom'>('default');
+const titlePattern = ref('');
+const previewing = ref(false);
+const preview = ref<SplitPreviewResponse | null>(null);
+
+const format = computed(() => {
+  const name = fileName.value.toLowerCase();
+  if (name === '') return '';
+  return name.endsWith('.epub') ? 'epub' : 'txt';
+});
 
 const books = ref<ReferenceBook[]>([]);
 const total = ref(0);
@@ -35,30 +47,93 @@ async function load() {
   }
 }
 
+function onFileChange() {
+  fileName.value = fileInput.value?.files?.[0]?.name ?? '';
+  preview.value = null;
+  uploadError.value = null;
+}
+
+// 换文件或改规则后，既有预览即失效
+watch([splitMode, titlePattern], () => {
+  preview.value = null;
+});
+
+async function previewSplit() {
+  const file = fileInput.value?.files?.[0];
+  if (!file) {
+    uploadError.value = '请选择 txt 或 epub 文件';
+    return;
+  }
+  if (format.value !== 'txt') {
+    uploadError.value = '分章预览仅支持 txt（epub 由内部结构托底，直接上传即可）';
+    return;
+  }
+  const pattern = titlePattern.value.trim();
+  if (splitMode.value === 'custom' && pattern === '') {
+    uploadError.value = '请填写自定义正则';
+    return;
+  }
+  const params = new URLSearchParams({ format: 'txt' });
+  if (splitMode.value === 'custom') params.set('titlePattern', pattern);
+  previewing.value = true;
+  uploadError.value = null;
+  try {
+    preview.value = await api.postRaw<SplitPreviewResponse>(
+      `/api/references/preview?${params.toString()}`,
+      file,
+      'text/plain; charset=utf-8'
+    );
+  } catch (cause) {
+    preview.value = null;
+    uploadError.value = errorMessage(cause);
+  } finally {
+    previewing.value = false;
+  }
+}
+
 async function upload() {
   const file = fileInput.value?.files?.[0];
   if (!file) {
     uploadError.value = '请选择 txt 或 epub 文件';
     return;
   }
-  const format = file.name.toLowerCase().endsWith('.epub') ? 'epub' : 'txt';
+  const uploadFormat = format.value === '' ? 'txt' : format.value;
   const title = bookTitle.value.trim();
-  if (format === 'txt' && title === '') {
+  if (uploadFormat === 'txt' && title === '') {
     uploadError.value = 'txt 上传需要填写书名（epub 会自动读取元数据书名）';
     return;
   }
-  const params = new URLSearchParams({ format });
+  const params = new URLSearchParams({ format: uploadFormat });
   if (title !== '') params.set('title', title);
+  if (uploadFormat === 'txt') {
+    // 统一守卫口径：任何规则下都必须先预览（与按钮 disabled 一致），防止口径漂移产生不可达分支
+    if (!preview.value) {
+      uploadError.value = '请先预览分章结果，确认后再上传';
+      return;
+    }
+    if (splitMode.value === 'custom') {
+      const pattern = titlePattern.value.trim();
+      if (pattern === '') {
+        uploadError.value = '请填写自定义正则';
+        return;
+      }
+      params.set('titlePattern', pattern);
+    }
+  }
   uploading.value = true;
   uploadError.value = null;
   try {
     await api.postRaw(
       `/api/references?${params.toString()}`,
       file,
-      format === 'epub' ? 'application/epub+zip' : 'text/plain; charset=utf-8'
+      uploadFormat === 'epub' ? 'application/epub+zip' : 'text/plain; charset=utf-8'
     );
     bookTitle.value = '';
     if (fileInput.value) fileInput.value.value = '';
+    fileName.value = '';
+    splitMode.value = 'default';
+    titlePattern.value = '';
+    preview.value = null;
     await load();
   } catch (cause) {
     uploadError.value = errorMessage(cause);
@@ -93,18 +168,60 @@ onMounted(load);
         <h2>上传参考书</h2>
       </div>
       <div class="filter-bar">
-        <input ref="fileInput" class="input upload-file" type="file" accept=".txt,.epub" aria-label="选择参考书文件" />
+        <input ref="fileInput" class="input upload-file" type="file" accept=".txt,.epub" aria-label="选择参考书文件" @change="onFileChange" />
         <input
           v-model="bookTitle"
           class="input filter-search"
           type="text"
           placeholder="书名（txt 必填，epub 可留空自动读取）"
         />
-        <button class="btn btn-primary" type="button" :disabled="uploading" @click="upload">
-          {{ uploading ? '上传解析中……' : '上传并分章' }}
+      </div>
+      <div v-if="format === 'txt'" class="filter-bar split-rule-bar">
+        <label class="muted small"><input v-model="splitMode" type="radio" value="default" /> 默认规则</label>
+        <label class="muted small"><input v-model="splitMode" type="radio" value="custom" /> 自定义正则</label>
+        <input
+          v-if="splitMode === 'custom'"
+          v-model="titlePattern"
+          class="input filter-search"
+          type="text"
+          placeholder="自定义正则，如 ^【.+】$（整行匹配，命中行即章题，不区分大小写）"
+          aria-label="自定义分章正则"
+        />
+        <span v-else class="muted small">默认识别「第 X 章/节/卷/回/集」「序章/楔子」等标题行</span>
+      </div>
+      <div class="filter-bar">
+        <button v-if="format === 'txt'" class="btn" type="button" :disabled="previewing" @click="previewSplit">
+          {{ previewing ? '解析中……' : '预览分章' }}
         </button>
+        <button
+          class="btn btn-primary"
+          type="button"
+          :disabled="uploading || (format === 'txt' && !preview)"
+          @click="upload"
+        >
+          {{ uploading ? '上传解析中……' : format === 'txt' ? '确认上传' : '上传并分章' }}
+        </button>
+        <span v-if="format === 'txt' && !preview && !uploadError" class="muted small">上传前请先预览分章结果</span>
       </div>
       <p v-if="uploadError" class="error-text">{{ uploadError }}</p>
+      <div v-if="preview" class="split-preview">
+        <div class="split-preview-head">
+          <template v-if="preview.mode === 'whole'">
+            <span class="error-text">未识别到章节标记，整本将作为「全文」入库——可改用自定义正则后重新预览。</span>
+          </template>
+          <template v-else>
+            <span>识别到 {{ preview.chapterCount }} 章，共 {{ preview.totalChars }} 字</span>
+          </template>
+          <span v-if="preview.truncated" class="muted small">章节过多，仅展示前 500 章</span>
+        </div>
+        <ul class="split-preview-list">
+          <li v-for="(chapter, index) in preview.chapters" :key="index" class="split-preview-item">
+            <span class="split-preview-title">{{ chapter.title }}</span>
+            <span class="muted small">{{ chapter.chars }} 字</span>
+            <span class="muted small split-preview-snippet">{{ chapter.preview }}</span>
+          </li>
+        </ul>
+      </div>
     </section>
 
     <section class="panel">
