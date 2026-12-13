@@ -132,6 +132,8 @@ export function referencesRoutes(deps: { db: DB; llm: LLMProvider }) {
     const parsed = await parseReferenceFile(c, 'txt');
     const result = await resolveChapters(parsed.text, titlePatternOf(c));
     const chapters = result.chapters.filter((chapter) => chapter.content.length > 0);
+    // 与上传同口径：标题命中后全无正文（如通篇标题行）时同样拒绝，保证预览承诺 = 落库结果
+    if (chapters.length === 0) throw new HttpError(400, '未能从文件中识别出任何章节');
     // wholeBook 由 split 层结构化标记（无任何标题命中的「全文」兜底），向前端明示以便改用自定义规则
     const mode = result.wholeBook ? 'whole' : 'pattern';
     return c.json({

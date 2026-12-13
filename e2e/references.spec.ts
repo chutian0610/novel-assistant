@@ -21,6 +21,11 @@ test('txt 上传：预览分章 → 确认上传 → 列表可见', async ({ pag
   await expect(page.locator('.split-preview-head')).toContainText('识别到 3 章');
   await expect(page.locator('.split-preview-item')).toHaveCount(3);
 
+  // 换文件 → 预览立即失效，上传重新禁用
+  await page.setInputFiles('input[type=file]', { name: 'e2e拆书2.txt', mimeType: 'text/plain', buffer: Buffer.from(txt, 'utf-8') });
+  await expect(page.locator('.split-preview')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '确认上传' })).toBeDisabled();
+
   // 改规则 → 预览立即失效，上传重新禁用
   await page.locator('label', { hasText: '自定义正则' }).click();
   await expect(page.getByRole('button', { name: '确认上传' })).toBeDisabled();

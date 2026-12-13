@@ -326,3 +326,18 @@ it('epub 上传带自定义正则：同一规则作用于 spine 拼接文本', a
   expect(custom.status).toBe(201);
   expect(custom.body.chapters.map((c) => c.title)).toEqual(['【第一章】', '【第二章】']);
 });
+
+it('preview 边界：全标题行无正文与上传同口径 400；文件超限 413', async () => {
+  const { request } = createTestApp();
+  const res = await request.postRaw(
+    '/api/references/preview?format=txt',
+    '第一章\n第二章\n第三章\n',
+    'text/plain; charset=utf-8'
+  );
+  expect(res.status).toBe(400);
+  expect((res.body as { error?: string }).error ?? '').toContain('未能从文件中识别出任何章节');
+
+  const oversized = '第一章 超限\n' + '字'.repeat(20 * 1024 * 1024 + 1);
+  const oversizeRes = await request.postRaw('/api/references/preview?format=txt', oversized, 'text/plain; charset=utf-8');
+  expect(oversizeRes.status).toBe(413);
+});
