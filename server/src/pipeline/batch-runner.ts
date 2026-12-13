@@ -90,6 +90,21 @@ export function requestStop(db: DB, bookId: number): BatchRunRow | null {
   return { ...row, status: 'stopping' };
 }
 
+/** 启动清理（#159）：进程启动时 active 恒为空，上一进程遗留的 running/stopping 行全部
+ *  走 settleIfOrphan 标 interrupted（文案/时间戳单点复用，防双写漂移）——否则纯 API 调用
+ *  （不经 GET batch-run 的惰性收口）发起连跑会先撞 requireNoActiveTask 409。
+ *  必须在任何任务启动前调用。 */
+export function settleAllOrphanBatchRuns(db: DB): number {
+  const orphans = db
+    .prepare("SELECT * FROM batch_runs WHERE status IN ('running', 'stopping') ORDER BY id")
+    .all() as BatchRunRow[];
+  let settled = 0;
+  for (const row of orphans) {
+    if (settleIfOrphan(db, row) === 'interrupted') settled += 1;
+  }
+  return settled;
+}
+
 /** 惰性兜底：行仍 running/stopping 但进程内无活跃 Promise（重启漏网）→ 标 interrupted。
  *  就地改写传入行（status/stop_message/finished_at），调用方的投影与库一致。 */
 export function settleIfOrphan(db: DB, row: BatchRunRow): BatchTaskStatus {

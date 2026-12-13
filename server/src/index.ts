@@ -5,6 +5,7 @@ import { createApp } from './app';
 import { PRODUCTION_DB_PATH } from './db/paths';
 import { openDatabase } from './db/open';
 import { settleAllOrphans } from './references/extract-runner';
+import { settleAllOrphanBatchRuns } from './pipeline/batch-runner';
 import { createRoutedProvider } from './llm/routed';
 
 // 相对路径均以仓库根为工作目录（npm scripts 已保证）
@@ -21,6 +22,10 @@ const app = createApp({ db, llm });
 // 拆书任务启动清理（#124）：上一进程的 running/stopping 标 interrupted（worker Promise 随进程消亡，
 // 已抽章节已落盘，重新发起即续跑）
 settleAllOrphans(db);
+// 连跑任务启动清理（#159）：上一进程遗留的 running/stopping 行标 interrupted——纯 API 连跑
+// 不再被 requireNoActiveTask 409 挡到先 GET 为止（UI 的惰性收口仍保留作兜底）
+const orphanBatchRuns = settleAllOrphanBatchRuns(db);
+if (orphanBatchRuns > 0) console.log(`已清理 ${orphanBatchRuns} 条上一进程遗留的连跑任务行（interrupted）`);
 
 // 生产模式托管前端构建产物；前端使用 hash 路由，无需 SPA fallback
 if (fs.existsSync(`${webDist}/index.html`)) {
