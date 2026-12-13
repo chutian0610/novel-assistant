@@ -80,3 +80,31 @@ test('书详情 AI 推荐素材：推荐清单 → 勾选采纳 → 出现在书
     await ctx.dispose();
   }
 });
+
+test('新建书：填规划卷数与主线弧可正常保存，编辑回读（#155）', async ({ page }) => {
+  await page.goto('/#/books');
+  await page.getByRole('button', { name: '新建书' }).click();
+  await page.getByLabel('书名').fill('e2e规划崩溃回归书');
+  // type=number 输入 v-model 赋数字——修复前此处保存即崩
+  await page.getByLabel('规划卷数（可选）').fill('5');
+  await page.getByLabel('主线弧（可选）').fill('两卷争锋一卷收束');
+  await page.getByRole('button', { name: '保存' }).click();
+  await expect(page.getByText('e2e规划崩溃回归书')).toBeVisible();
+
+  // API 双验证 + 编辑回读再保存
+  const ctx = await api();
+  const res = await ctx.get('/api/books');
+  const books = await res.json();
+  const found = (books.items ?? books).find((b: { title: string }) => b.title === 'e2e规划崩溃回归书');
+  expect(found.plannedVolumes).toBe(5);
+  expect(found.arcPlan).toBe('两卷争锋一卷收束');
+
+  await page.getByText('e2e规划崩溃回归书').click();
+  await page.getByRole('button', { name: '编辑' }).click();
+  await page.getByLabel('书名').fill('e2e规划崩溃回归书·改');
+  await page.getByRole('button', { name: '保存' }).click();
+  await expect(page.getByText('e2e规划崩溃回归书·改')).toBeVisible();
+
+  await ctx.delete(`/api/books/${found.id}`);
+  await ctx.dispose();
+});
