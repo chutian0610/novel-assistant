@@ -31,7 +31,8 @@ test('供应商 CRUD：新建→路由下拉出现→删除（确认框）→消
   const form = page.locator('form.provider-form');
   await form.getByLabel('名称').fill(NAME);
   await form.getByLabel('Base URL').fill('http://localhost:11434/v1');
-  await form.getByLabel('默认模型').fill('test-model');
+  // 模型 label 内含拉取/切换按钮，控件不唯一，用 placeholder 定位（#96）
+  await form.getByPlaceholder('如：deepseek-chat / bge-m3（ollama 嵌入）').fill('test-model');
   await form.getByRole('button', { name: '保存' }).click();
   // 新建成功 = 表单关闭（formVisible v-if 移除）+ 列表卡片出现
   await expect(page.locator('form.provider-form')).toHaveCount(0, { timeout: 5000 });
@@ -58,4 +59,20 @@ test('供应商 CRUD：新建→路由下拉出现→删除（确认框）→消
   const afterNames = (Array.isArray(after) ? after : after.items ?? after.providers ?? []).map((p: { name: string }) => p.name);
   expect(afterNames).not.toContain(NAME);
   await ctx.dispose();
+});
+
+test('模型列表拉取：不可达地址显示错误提示，手填仍可用（#96）', async ({ page }) => {
+  await page.goto('/#/settings');
+  await page.getByRole('button', { name: '新增供应商' }).click();
+  const form = page.locator('form.provider-form');
+  // 环回 + 未监听端口：立即 ECONNREFUSED，不依赖真实 LLM 服务（192.0.2.x 保留地址在部分网络是黑洞丢包，不具确定性）
+  await form.getByLabel('Base URL').fill('http://127.0.0.1:1/v1');
+  await form.getByRole('button', { name: '拉取模型列表' }).click();
+  await expect(form.locator('.error-text')).toContainText('拉取失败');
+
+  // 拉取失败不切下拉，手填模式保持可用
+  const input = form.getByPlaceholder('如：deepseek-chat / bge-m3（ollama 嵌入）');
+  await expect(input).toBeVisible();
+  await input.fill('manual-model');
+  await expect(input).toHaveValue('manual-model');
 });

@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { DB } from '../db/open';
 import { resolveRoute } from '../llm/resolver';
+import { listModels } from '../llm/openai';
 import { EMBED_PROBE_TEXT, PROBE_REQUEST, TASK_TYPES, type LLMProvider, type TaskType } from '../llm/types';
 import { getMaterial } from '../materials/store';
 import {
@@ -80,7 +81,7 @@ const routePutSchema = z
   })
   .refine((body) => Object.keys(body).length > 0, '至少提供一个要更新的字段');
 
-/** 设置模块：供应商管理 + 任务路由表 + 路由连通性测试 */
+/** 设置模块：供应商管理 + 任务路由表 + 模型列表拉取 + 路由连通性测试 */
 export function settingsRoutes(deps: { db: DB; llm: LLMProvider }) {
   const { db, llm } = deps;
   const app = new Hono();
@@ -177,6 +178,27 @@ export function settingsRoutes(deps: { db: DB; llm: LLMProvider }) {
       task
     );
     return c.json(toRouteJson(getRouteRowWithProvider(db, task)));
+  });
+
+  // ---------- 模型列表拉取（#96 供应商模型下拉） ----------
+
+  // 传表单当前值而非 provider id：新建（尚无 id）与编辑（表单值可能未保存）都适用。
+  // 信任假设：本端点按请求体原始 URL 向任意地址发 GET——仅限本地单用户部署（与 /routes/:task/test 的信任模型一致）
+  const providerModelsSchema = z.object({
+    baseUrl: z.string().trim().refine(isHttpUrl, 'Base URL 必须是 http(s) 地址'),
+    apiKey: z.string().max(500, 'API Key 过长').default(''),
+  });
+
+  app.post('/provider-models', async (c) => {
+    const body = parseBody(providerModelsSchema, await readJson(c));
+    let models: string[];
+    try {
+      models = await listModels(body.baseUrl, body.apiKey);
+    } catch (cause) {
+      // 上游不可达/响应不符 → 502 透传可读原因，前端降级为手动输入
+      throw new HttpError(502, cause instanceof Error ? cause.message : String(cause));
+    }
+    return c.json({ models });
   });
 
   // ---------- 路由连通性测试 ----------

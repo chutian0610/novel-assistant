@@ -16,7 +16,7 @@
 | 404 | 资源不存在 | 书/素材/章/条目 id 不存在 |
 | 409 | 业务冲突 | 重名、章纲已锁定、LLM 任务路由未配置、协作模式下连跑、管线运行未结束、重复引用 |
 | 413 | 上传超限 | 参考书 txt > 20MB / epub > 50MB |
-| 502 | 上游失败 | LLM 产出无法解析为预期结构 |
+| 502 | 上游失败 | LLM 产出无法解析为预期结构、模型列表拉取的上游不可达/响应不符 |
 
 - **旁路语义**：「失败不阻塞」的端点（事实回灌重灌、爽点雷达重灌）即使上游 LLM 失败也返回 200，失败信息落在运行记录或响应体内。
 
@@ -42,6 +42,7 @@
 | DELETE | `/api/settings/providers/:id` | 删除供应商（任务路由外键置空，204） |
 | GET | `/api/settings/routes` | 6 类任务路由表（含联查出的生效模型） |
 | PUT | `/api/settings/routes/:task` | 更新某任务的供应商/模型覆写/启停 |
+| POST | `/api/settings/provider-models` | 拉取供应商可用模型列表（GET {baseUrl}/models 的后端代理，#96） |
 | POST | `/api/settings/routes/:task/test` | 路由连通性探测（embed 任务打 /embeddings 探针） |
 | GET | `/api/settings/pipeline` | 读章节管线预设（模式、连跑上限、检索参数等） |
 | PUT | `/api/settings/pipeline` | 更新管线预设 |

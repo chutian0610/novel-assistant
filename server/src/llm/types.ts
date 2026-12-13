@@ -50,8 +50,10 @@ export interface ResolvedRoute {
 }
 
 /**
- * 代码中唯一的 LLM 出口（ADR-0003 / spec 测试范式）：
- * 生产注入 createRoutedProvider，测试注入 FakeLLM；除此之外任何模块不得直连 LLM 服务。
+ * 代码中唯一的 LLM 生成出口（ADR-0003 / spec 测试范式）：
+ * 生产注入 createRoutedProvider，测试注入 FakeLLM；生成链路（chat/embed）除此之外不得直连 LLM 服务。
+ * 例外：设置页 /models 列表管理调用（openai.ts listModels，api/settings.ts 直调）非生成链路，
+ * 网络出口仍收敛在 openai.ts 白名单（#96 裁决）。
  * complete 走 chat/completions（按 task 路由）；embed 走 /embeddings（固定 embed 路由）。
  */
 export interface LLMProvider {

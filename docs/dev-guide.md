@@ -126,6 +126,7 @@ const llm = new FakeLLM({
 | `WEB_DIST` | `web/dist` | 生产模式静态资源目录（存在 `index.html` 才托管） |
 | `BACKEND_ORIGIN`（vite） | `http://localhost:8788` | dev 代理 `/api` 与 `/health` 的目标 |
 | `LLM_TIMEOUT_MS` | `300000` | 单次 LLM 请求超时（毫秒）。思考型/本地模型生成长输出常超 30s，勿调回小值 |
+| `MODEL_LIST_TIMEOUT_MS` | `10000` | 设置页拉取供应商模型列表（GET /models）的超时（毫秒）。交互场景短档，勿调大 |
 | `DRAFT_MAX_TOKENS` | `32768` | draft 正文生成的输出预算。**思考型模型（MiniMax M 系等）的思考段计入该预算且不可预测**（实测同一 prompt 思考 1.3k–13.7k tokens），预算紧了直接 502 空回复 |
 | `STRUCTURED_MAX_TOKENS` | `32768` | 结构化任务（outline/extract/verify/analyze/fix）的输出预算，同理需容纳思考段 |
 
