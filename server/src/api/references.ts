@@ -20,8 +20,11 @@ import {
   getReferenceTitle,
   hasPendingBookSkeleton,
   insertExtractionItems,
+  isExtracting,
   listExtractionItems,
   listReferences,
+  markExtracting,
+  clearExtracting,
   updateExtractionItem,
   createReference,
   type ExtractionStatus,
@@ -177,10 +180,16 @@ export function referencesRoutes(deps: { db: DB; llm: LLMProvider }) {
         .strict(),
       await readJson(c)
     );
+    // 同书并发守卫（#120）：浏览器循环可能开在多个标签页，双跑会重复消费同一批 pending 章节。
+    // check 与 mark 之间不得有 await（TOCTOU：body 解析已提前，此段同步，并发双请求只有其一能过闸）
+    if (isExtracting(referenceId)) throw new HttpError(409, '该参考书正在抽取中，请勿重复发起');
+    markExtracting(referenceId);
     try {
       return c.json(await runExtraction(db, llm, referenceId, { chapterIds, limit }));
     } catch (cause) {
       throw mapExtractionError(cause);
+    } finally {
+      clearExtracting(referenceId);
     }
   });
 

@@ -1,5 +1,8 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import type { ChatRequest, ChatResult, TaskType } from '../src/llm/types';
 import { LLMError } from '../src/llm/types';
+import { FakeLLM } from '../src/llm/fake';
+import { clearExtracting, markExtracting } from '../src/references/store';
 import { configureRoute, createTestApp, extractResult, extractQueue, seedMaterial, seedReference, type TestExtractionItem } from './helpers';
 
 const CHAPTER_1_ITEMS = [
@@ -14,6 +17,81 @@ it('未配置 extract 路由时抽取返回 409', async () => {
   const res = await env.request.post(`/api/references/${reference.id}/extract`, { limit: 1 });
   expect(res.status).toBe(409);
   expect(res.body.error).toContain('extract');
+  // 失败路径 finally 清理运行状态（#120）：请求结束后页面不应残留「抽取中」
+  const detail = await env.request.get(`/api/references/${reference.id}`);
+  expect(detail.body.extracting).toBe(false);
+});
+
+// ---------- 拆书运行状态（#120，内存态） ----------
+
+/** 挂起型 FakeLLM：首次 complete 阻塞到 open()，制造「extract 请求处理中」的可观测窗口 */
+class GatedLLM extends FakeLLM {
+  private release: (() => void) | undefined;
+  readonly gate = new Promise<void>((resolve) => {
+    this.release = resolve;
+  });
+
+  open(): void {
+    this.release?.();
+  }
+
+  override async complete(task: TaskType, req: ChatRequest): Promise<ChatResult> {
+    await this.gate;
+    return super.complete(task, req);
+  }
+}
+
+it('抽取处理中 extracting=true 可见，结束后 finally 清理（#120）', async () => {
+  const llm = new GatedLLM();
+  const env = createTestApp(llm);
+  await configureRoute(env.request, 'extract');
+  const reference = await seedReference(env.request, [{ title: '第一章 甲', content: '甲章正文。' }]);
+  env.llm.script.respondSequence = { extract: [extractResult(CHAPTER_1_ITEMS)] };
+
+  // supertest 惰性：不 then/await 不发请求——async 包一层让请求启动而不等待，制造处理中窗口
+  const runPromise = (async () => env.request.post(`/api/references/${reference.id}/extract`, { limit: 1 }))();
+  // 挂起发生在 FakeLLM 的 calls.push 之前，等真实产品信号（extracting 标志）而非 llm.calls
+  await vi.waitFor(async () => {
+    const probe = await env.request.get(`/api/references/${reference.id}`);
+    expect(probe.body.extracting).toBe(true);
+  });
+
+  const detail = await env.request.get(`/api/references/${reference.id}`);
+  expect(detail.body.extracting).toBe(true);
+  const list = await env.request.get('/api/references');
+  expect(list.body.items[0]!.extracting).toBe(true);
+
+  llm.open();
+  expect((await runPromise).status).toBe(200);
+  const settled = await env.request.get(`/api/references/${reference.id}`);
+  expect(settled.body.extracting).toBe(false);
+  expect((await env.request.get('/api/references')).body.items[0]!.extracting).toBe(false);
+});
+
+it('同书抽取中再 POST 返回 409 守卫，不同书不受影响（#120）', async () => {
+  const env = createTestApp();
+  await configureRoute(env.request, 'extract');
+  const busy = await seedReference(env.request, [{ title: '第一章 甲', content: '甲章正文。' }], '守卫·在抽书');
+  const other = await seedReference(env.request, [{ title: '第一章 乙', content: '乙章正文。' }], '守卫·另一本');
+  env.llm.script.respondSequence = {
+    extract: [extractResult(CHAPTER_1_ITEMS), extractResult([{ type: 'setting', title: '乙设定', content: '乙内容', payload: {} }])],
+  };
+
+  // 手动标记「在抽」模拟另一标签的 extract 请求正在处理
+  markExtracting(busy.id);
+  try {
+    const duplicate = await env.request.post(`/api/references/${busy.id}/extract`, { limit: 1 });
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body.error).toContain('正在抽取中');
+    // 守卫路径不清状态：页面继续显示抽取中
+    expect((await env.request.get(`/api/references/${busy.id}`)).body.extracting).toBe(true);
+
+    // 不同书照常抽取（脚本第二个响应给另一本）
+    const run = await env.request.post(`/api/references/${other.id}/extract`, { limit: 1 });
+    expect(run.status).toBe(200);
+  } finally {
+    clearExtracting(busy.id);
+  }
 });
 
 it('FakeLLM 脚本化响应抽取单章：条目入队、章节标记完成、溯源上下文进入 prompt', async () => {
