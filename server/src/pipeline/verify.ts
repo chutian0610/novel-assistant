@@ -123,13 +123,13 @@ export async function driveVerification(
  */
 const SEMANTIC_SYSTEM_PROMPT = `你是小说事实核查员。对照给定的事实快照（人物状态、人物关系、时间轴、伏笔账本）检查正文是否存在与之矛盾的设定或情节。
 判定规则：
-- 只报确定性矛盾：正文陈述与事实快照明确相悖才报；拿不准、无法从给定信息确认的，一律不报。
+- 只报确定性矛盾：正文陈述与事实快照明确相悖才报；拿不准的以 low 置信度记录，不作为矛盾结论。
 - 事实按章号演进：角色状态与人物关系以最新章为准，旧状态被新状态取代是正常演进，不是矛盾；剧情正常推进（伤愈、关系变化、获得新物品、境界提升）不算冲突，只有与最新状态明确相悖才算。
-- 时间轴事件是既成事实：正文重述既有事件时，人物、动作、结果必须与记录一致，改写即冲突；推进新剧情不是冲突。
+- 时间轴事件是既成事实：正文重述既有事件时，人物、动作、结果与记录不一致才算改写冲突；措辞压缩、换说法不是冲突；推进新剧情不是冲突。
 - 伏笔按账本计划兑现是正常推进；提前揭底、变更兑现方式或与埋设内容矛盾才是冲突。
 只输出 JSON，不要输出任何其他文字。格式：
 {"conflicts":[{"quote":"正文中矛盾的原句","explanation":"矛盾说明","factHint":"冲突的事实摘要","confidence":"high|medium|low"}]}
-无矛盾时 conflicts 为空数组。quote 必须是正文中的原句摘录；confidence 取值 high（明确相悖）、medium（高度疑似）、low（存疑，仅供报告参考）。`;
+无矛盾时 conflicts 为空数组。quote 必须是正文中的原句摘录；confidence 取值 high（明确相悖）、medium（高度疑似）、low（存疑）。`;
 
 async function executeVerify(db: DB, llm: LLMProvider, bookId: number, idx: number, run: PipelineRunRecord): Promise<void> {
   const draft = run.draftContent;
@@ -204,7 +204,7 @@ function sanitizeConfidence(raw: unknown): SemanticConfidence {
  * 是「旧真话撞新剧情」假阳性的直接来源。
  */
 export function buildSemanticMessages(db: DB, bookId: number, idx: number, draft: string): ChatMessage[] {
-  const snapshot = buildFactSnapshot(db, bookId);
+  const snapshot = buildFactSnapshot(db, bookId, idx);
   const sections: string[] = [
     `本章是第 ${idx} 章；以下事实快照来自事实库当前内容（本章的新增事实要等本章落稿后才自动回灌，库中若有本章预登记事实亦以库内为准）。`,
     `【正文（第 ${idx} 章）】\n${draft}`,
@@ -468,8 +468,12 @@ function reconcileSemanticItems(
   const keptPending = new Set(
     existing.filter((item) => item.status === 'pending' && quotes.has(item.detail.quote ?? '')).map((item) => item.detail.quote ?? '')
   );
+  // 人工结论（ignore/fact/rewrite）才永久抑制重建；auto 消除不是裁决——同一矛盾若
+  // 复检时回升置信度，必须给作者再次裁决的机会（#163 review P1-2）
   const decidedQuotes = new Set(
-    existing.filter((item) => item.status === 'resolved' && quotes.has(item.detail.quote ?? '')).map((item) => item.detail.quote ?? '')
+    existing
+      .filter((item) => item.status === 'resolved' && item.resolution !== 'auto' && quotes.has(item.detail.quote ?? ''))
+      .map((item) => item.detail.quote ?? '')
   );
   for (const conflict of quotable) {
     if (keptPending.has(conflict.quote) || decidedQuotes.has(conflict.quote)) continue;

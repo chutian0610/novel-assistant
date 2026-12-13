@@ -83,8 +83,8 @@ it('commit 前自动出双报告，指标按章入库', async () => {
   expect(verifyCalls).toHaveLength(1);
   const userMessage = verifyCalls[0]!.req.messages[1]!.content;
   expect(userMessage).toContain('金銮殿');
-  expect(userMessage).toContain('师徒'); // 事实库内容进入核查上下文
-  expect(userMessage).toContain('玄阳真人');
+  expect(userMessage).toContain('染血令牌'); // 第1章状态进入核查上下文
+  expect(userMessage).not.toContain('师徒'); // 章号上界：第3章的关系不进第1章核查（#162）
 
   // 指标入库：趋势接口可读
   const metrics = await env.request.get(`/api/books/${bookId}/metrics`);
@@ -432,6 +432,41 @@ it('语义核查上下文与 draft 同源快照：章号 + 截至本章说明 + 
   expect(user).toContain('本章落稿后才自动回灌');
   expect(user).toContain('【正文（第 2 章）】');
   // 与 draft 注入同源：seedPipelineBook 预置的关系行逐字出现（facts/snapshot.ts 渲染器）
-  expect(user).toContain('陆沉舟 → 玄阳真人：师徒（第');
-  expect(user).toContain('陆沉舟·possession（第1章）：持有半块染血令牌。');
+  expect(user).toContain('陆沉舟·持有物（第1章）：持有半块染血令牌。');
+  // 章号上界：seedPipelineBook 的关系在第 3 章，第 2 章核查不可见
+  expect(user).not.toContain('师徒');
+});
+
+it('auto 消除的矛盾回升置信度后重建挂起：auto 不是裁决（#163 review P1-2）', async () => {
+  const QUOTE_B = '三日后，捷报传入京师，皇帝在金銮殿上抚掌大笑，当场赐下蟒袍玉带。';
+  const llm = new FakeLLM({
+    respond: {
+      draft: draftResult(PASS_TEXT),
+      verify: semanticResult([
+        { quote: SEM_QUOTE_OLD, explanation: '矛盾 A', factHint: '', confidence: 'high' },
+        { quote: QUOTE_B, explanation: '矛盾 B', factHint: '', confidence: 'high' },
+      ]),
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+
+  // 首轮：两条 high 冲突挂起
+  await generate(env, bookId);
+  expect((await pendingSuspensions(env, bookId))).toHaveLength(2);
+
+  // 定向重写矛盾 A → 复检冲突集清空：A 以 rewrite 收尾（人工），B 被对账 auto 消除，章节 commit
+  llm.script.respondSequence = { verify: [semanticResult([])] };
+  const items = await pendingSuspensions(env, bookId);
+  const itemA = items.find((candidate) => (candidate.detail as { quote?: string }).quote === SEM_QUOTE_OLD)!;
+  const rewrite = await env.request.post(`/api/books/${bookId}/chapters/1/suspensions/${itemA.id}/rewrite`, {});
+  expect(rewrite.status).toBe(200);
+  expect(rewrite.body.run).toMatchObject({ status: 'done' });
+
+  // 重新生成同章（draft 确定性复现两条原文）：A 被 rewrite 结论抑制不重建；B 曾被 auto 消除，
+  // 不是裁决——以 high 回升必须重建挂起给作者再次裁决的机会
+  const res = await generate(env, bookId);
+  expect(res.body.run).toMatchObject({ status: 'suspended' });
+  const pending = await pendingSuspensions(env, bookId);
+  expect(pending).toHaveLength(1);
+  expect((pending[0].detail as { quote?: string }).quote).toBe(QUOTE_B);
 });

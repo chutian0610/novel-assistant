@@ -155,7 +155,7 @@ export async function buildInjectionView(
     outlineLayer(target),
     recentSummariesLayer(db, bookId, chapter),
     charactersLayer(db, bookId, chapter),
-    factsLayer(db, bookId),
+    factsLayer(db, bookId, chapter),
   ];
   // 预算是全视图总账：相关性层只能用必带层之外的剩余额度（必带层永不丢失，额度可为负 → 视为 0）
   const mustTokens = must.reduce((sum, layer) => sum + layer.tokens, 0);
@@ -294,39 +294,22 @@ function charactersLayer(db: DB, bookId: number, chapter: number): PackingLayer 
  * （latest-wins 口径相同），不重复注入。行文本与 verify 核查上下文逐字同口径
  * （facts/snapshot.ts 渲染器单一出口）。
  */
-function factsLayer(db: DB, bookId: number): PackingLayer {
-  const snapshot = buildFactSnapshot(db, bookId);
+function factsLayer(db: DB, bookId: number, chapter: number): PackingLayer {
+  const snapshot = buildFactSnapshot(db, bookId, chapter);
+  const factItem = (refType: PackingItem['refType'], refId: number, title: string, text: string, sourceChapter: number): PackingItem => ({
+    refType,
+    refId,
+    title,
+    text,
+    tokens: estimateTokens(text),
+    sourceChapter,
+  });
   const items: PackingItem[] = [
-    ...snapshot.relations.map(
-      (relation): PackingItem => ({
-        refType: 'fact-relation',
-        refId: relation.id,
-        title: `${relation.fromName} → ${relation.toName}`,
-        text: renderRelationLine(relation),
-        tokens: estimateTokens(renderRelationLine(relation)),
-        sourceChapter: relation.chapter,
-      })
+    ...snapshot.relations.map((relation) =>
+      factItem('fact-relation', relation.id, `${relation.fromName} → ${relation.toName}`, renderRelationLine(relation), relation.chapter)
     ),
-    ...snapshot.events.map(
-      (event): PackingItem => ({
-        refType: 'timeline-event',
-        refId: event.id,
-        title: event.title,
-        text: renderEventLine(event),
-        tokens: estimateTokens(renderEventLine(event)),
-        sourceChapter: event.chapter,
-      })
-    ),
-    ...snapshot.foreshadows.map(
-      (item): PackingItem => ({
-        refType: 'foreshadow',
-        refId: item.id,
-        title: item.title,
-        text: renderForeshadowLine(item),
-        tokens: estimateTokens(renderForeshadowLine(item)),
-        sourceChapter: item.plantedChapter,
-      })
-    ),
+    ...snapshot.events.map((event) => factItem('timeline-event', event.id, event.title, renderEventLine(event), event.chapter)),
+    ...snapshot.foreshadows.map((item) => factItem('foreshadow', item.id, item.title, renderForeshadowLine(item), item.plantedChapter)),
   ];
   return layer('facts', '事实快照', 'must', items);
 }

@@ -534,9 +534,9 @@ describe('#162 事实快照层', () => {
     const volume = await seedVolume(request, book.id);
     await seedChapterOutline(request, book.id, volume.id);
     await seedCharacterState(request, book.id, { name: '陆沉舟', chapter: 1, category: 'injury' });
-    const relation = await seedRelation(request, book.id, { chapter: 1 });
-    const event = await seedTimelineEvent(request, book.id, { chapter: 1 });
-    const foreshadow = await seedForeshadow(request, book.id, { plantedChapter: 1 });
+    await seedRelation(request, book.id, { chapter: 1 });
+    await seedTimelineEvent(request, book.id, { chapter: 1 });
+    await seedForeshadow(request, book.id, { plantedChapter: 1 });
 
     const res = await pack(request, book.id, 1);
     expect(res.status).toBe(200);
@@ -544,13 +544,9 @@ describe('#162 事实快照层', () => {
     const facts = layerOf(view, 'facts');
     expect(facts.kind).toBe('must');
     expect(facts.items.map((item) => item.refType)).toEqual(['fact-relation', 'timeline-event', 'foreshadow']);
-    // 行文本与 verify 核查上下文同口径（facts/snapshot.ts 渲染器单一出口）：带章号标注
-    expect(facts.items.map((item) => item.text)).toEqual([
-      renderRelationLineTest(relation),
-      renderEventLineTest(event),
-      renderForeshadowLineTest(foreshadow),
-    ]);
     expect(facts.items.map((item) => item.sourceChapter)).toEqual([1, 1, 1]);
+    expect(facts.items.every((item) => item.tokens > 0 && item.text.trim() !== '')).toBe(true);
+    // 行文本格式由 fact-snapshot.test.ts 的字面量金串钉死（此处只断结构，避免副本漂移）
     // 角色状态只在 characters 层，不重复进 facts 层
     expect(layerOf(view, 'characters').items).toHaveLength(1);
     // 事实快照层永不截断：极小预算下仍完整返回
@@ -558,14 +554,3 @@ describe('#162 事实快照层', () => {
     expect(layerOf(tight.body as InjectionView, 'facts').items).toHaveLength(3);
   });
 });
-
-/** 与 facts/snapshot.ts 渲染器逐字一致的期望文本（改渲染器须同步改此处，防两处口径漂移） */
-function renderRelationLineTest(relation: { fromName: string; toName: string; relation: string; chapter: number }): string {
-  return `${relation.fromName} → ${relation.toName}：${relation.relation}（第${relation.chapter}章）`;
-}
-function renderEventLineTest(event: { chapter: number; title: string; content: string }): string {
-  return `第${event.chapter}章 ${event.title}：${event.content}`;
-}
-function renderForeshadowLineTest(foreshadow: { title: string; plantedChapter: number; targetChapter: number; content: string }): string {
-  return `${foreshadow.title}（已埋设，埋设第${foreshadow.plantedChapter}章，目标第${foreshadow.targetChapter}章）：${foreshadow.content}`;
-}

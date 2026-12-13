@@ -87,11 +87,30 @@ describe('#162 事实快照', () => {
     await seedForeshadow(request, book, { plantedChapter: 1, targetChapter: 12 });
 
     const snapshot = buildFactSnapshot(db, book);
-    expect(renderStateLine(snapshot.states[0]!)).toBe('陆沉舟·injury（第5章）：伤势痊愈。');
+    expect(renderStateLine(snapshot.states[0]!)).toBe('陆沉舟·伤势（第5章）：伤势痊愈。');
     expect(renderRelationLine(snapshot.relations[0]!)).toBe('陆沉舟 → 玄阳真人：师徒（第8章）');
     expect(renderEventLine(snapshot.events[0]!)).toBe('第3章 测灵大典：陆沉舟测出废灵根，当夜觉醒神秘功法。');
     expect(renderForeshadowLine(snapshot.foreshadows[0]!)).toBe(
       '残玉中的低语（已埋设，埋设第1章，目标第12章）：觉醒的神秘功法似乎与残玉中的低语同源。'
     );
+  });
+
+  it('章号上界：重新生成早期章时后文事实不倒灌（#163 review P1-1）', async () => {
+    const { request, db } = createTestApp();
+    const book = (await seedBook(request)).id;
+    await seedCharacterState(request, book, { name: '陆沉舟', chapter: 1, category: 'injury', content: '左臂负伤。' });
+    await seedCharacterState(request, book, { name: '陆沉舟', chapter: 9, category: 'injury', content: '伤势痊愈。' });
+    await seedRelation(request, book, { fromName: '陆沉舟', toName: '苏晚', relation: '道侣', chapter: 8 });
+    await seedTimelineEvent(request, book, { chapter: 1, title: '第一章事件' });
+    await seedTimelineEvent(request, book, { chapter: 7, title: '第七章事件' });
+    await seedForeshadow(request, book, { title: '第1章埋设', plantedChapter: 1, targetChapter: 5 });
+    await seedForeshadow(request, book, { title: '第6章埋设', plantedChapter: 6, targetChapter: 12 });
+
+    // 以第 3 章为目标重生成：第 5/7/8/9 章的事实一律不可见
+    const snapshot = buildFactSnapshot(db, book, 3);
+    expect(snapshot.states.map((state) => state.content)).toEqual(['左臂负伤。']);
+    expect(snapshot.relations).toHaveLength(0);
+    expect(snapshot.events.map((event) => event.title)).toEqual(['第一章事件']);
+    expect(snapshot.foreshadows.map((item) => item.title)).toEqual(['第1章埋设']);
   });
 });
