@@ -179,7 +179,9 @@ export function chaptersRoutes(deps: { db: DB; llm: LLMProvider }) {
     requireBook(db, bookId, c.req.param('id'));
     // 互斥判定：suspended 一律阻塞（等作者裁决）；running 仅当 updated_at 距今 <10 分钟视为
     // 「另一个 batch 正在写」——超过 10 分钟的 running 是进程中断留下的陈旧断点，放行续跑
-    // （issue #63 的锁不能误伤断点续跑：V4 实验实录，会话中断后 draft/running 断点被锁挡死）
+    // （issue #63 的锁不能误伤断点续跑：V4 实验实录，会话中断后 draft/running 断点被锁挡死）。
+    // 比较必须走 julianday：库内时间戳是 ISO 格式（%T 分隔），与 datetime('now') 的空格
+    // 格式做文本比较时 'T'>' ' 恒判新鲜，陈旧断点当天永远无法续跑（#157）
     const activeSuspended = db
       .prepare("SELECT idx, stage FROM pipeline_runs WHERE book_id = ? AND status = 'suspended' ORDER BY idx LIMIT 1")
       .get(bookId) as { idx: number; stage: string } | undefined;
@@ -201,7 +203,7 @@ export function chaptersRoutes(deps: { db: DB; llm: LLMProvider }) {
       .prepare(
         `SELECT idx, stage FROM pipeline_runs
          WHERE book_id = ? AND status = 'running'
-           AND updated_at >= datetime('now', '-10 minutes') ORDER BY idx LIMIT 1`
+           AND julianday(updated_at) >= julianday('now', '-10 minutes') ORDER BY idx LIMIT 1`
       )
       .get(bookId) as { idx: number; stage: string } | undefined;
     if (staleRunning) {
