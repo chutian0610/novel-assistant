@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTestApp } from './helpers';
@@ -107,13 +107,28 @@ describe('T1[V4] 预授权裁决引擎', () => {
   });
 
   it('appendVerdictLog：损坏的既有日志不阻塞，从头重记', () => {
-    const { writeFileSync, mkdirSync } = require('node:fs') as typeof import('node:fs');
     mkdirSync('data', { recursive: true });
     writeFileSync(verdictLogPath(1), '{broken json');
     appendVerdictLog(1, { idx: 1, suspensionId: 9, rule: 'detection-auto-ignore', reason: 'r', at: 'now' });
     const log = JSON.parse(readFileSync(verdictLogPath(1), 'utf-8')) as VerdictLogEntry[];
     expect(log.length).toBe(1);
     expect(log[0].suspensionId).toBe(9);
+  });
+
+  it('appendVerdictLog 写失败不抛：留痕尽力而为，不拖垮裁决链路（#160）', () => {
+    mkdirSync('data', { recursive: true });
+    // 目录置为不可写 → writeFileSync 必炸（EACCES）；契约承诺吞掉且告警
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    chmodSync('data', 0o500);
+    try {
+      expect(() =>
+        appendVerdictLog(1, { idx: 1, suspensionId: 9, rule: 'detection-auto-ignore', reason: 'r', at: 'now' })
+      ).not.toThrow();
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('[verdict-log]'), expect.anything());
+    } finally {
+      warnSpy.mockRestore();
+      chmodSync('data', 0o700); // 还原可写，保证 afterEach rmSync 清理成功
+    }
   });
 
   it('applyVerdictRulesToBook：从书维度取全部 pending 并分流', async () => {
