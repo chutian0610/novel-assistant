@@ -18,6 +18,10 @@ import {
 import type { DB } from '../db/open';
 import { deleteChapterBlockEmbeddingsByBook } from '../embeddings/store';
 import { getMaterial } from '../materials/store';
+import { resolveRoute } from '../llm/resolver';
+import { RouteNotConfiguredError } from '../llm/routed';
+import type { LLMProvider } from '../llm/types';
+import { ContractDraftError, draftBookContract } from '../books/contract-draft';
 import { HttpError } from './errors';
 import { parseMaterialFieldPatch } from './material-patch';
 import { parseBody, parseId, parseQueryInt, readJson } from './validate';
@@ -56,10 +60,38 @@ export function requireBook(db: DB, id: number, rawId: string): BookRecord {
   return book;
 }
 
-/** 设置与素材之外的第三组路由：书架（书 CRUD）+ 书内素材引用（引用/覆写/移除） */
-export function booksRoutes(deps: { db: DB }) {
-  const { db } = deps;
+/** 契约起草请求：idea 必填（一句话核心想法），title/genre 为已有草稿参考 */
+const contractDraftSchema = z
+  .object({
+    idea: z.string().trim().min(1, '核心想法不能为空').max(500, '核心想法过长（上限 500 字）'),
+    title: z.string().trim().max(200, '书名过长').optional(),
+    genre: z.string().trim().max(100, '题材过长').optional(),
+  })
+  .strict();
+
+/** 契约起草错误 → HTTP 的映射（口径同 outlines/references 路由组）：路由未配置 → 409，LLM 产出不合法 → 502 */
+function mapContractDraftError(cause: unknown): unknown {
+  if (cause instanceof RouteNotConfiguredError) return new HttpError(409, cause.message);
+  if (cause instanceof ContractDraftError) return new HttpError(502, cause.message);
+  return cause;
+}
+
+/** 设置与素材之外的第三组路由：书架（书 CRUD）+ 书内素材引用（引用/覆写/移除）+ 契约 AI 起草（#135） */
+export function booksRoutes(deps: { db: DB; llm: LLMProvider }) {
+  const { db, llm } = deps;
   const app = new Hono();
+
+  // 契约 AI 起草（issue #135）：无状态单草案，作者确认/修改后经 POST /books 落库；
+  // 预检与 provider 内部都可能抛 RouteNotConfiguredError，统一走映射兜 409
+  app.post('/books/contract-draft', async (c) => {
+    try {
+      const input = parseBody(contractDraftSchema, await readJson(c));
+      if (!resolveRoute(db, 'outline')) throw new RouteNotConfiguredError('outline');
+      return c.json(await draftBookContract(llm, input));
+    } catch (cause) {
+      throw mapContractDraftError(cause);
+    }
+  });
 
   app.get('/books', (c) => {
     return c.json(

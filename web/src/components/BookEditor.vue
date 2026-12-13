@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, computed, reactive, ref } from 'vue';
 import { api, errorMessage } from '../api';
-import type { Book } from '../types';
+import type { Book, ContractDraftResponse } from '../types';
 import { useModal } from '../composables/useModal';
 
 // D8 #74（F32）：Esc 关闭 + 初始焦点 + Tab 圈禁（组件由父级 v-if 控制，挂载即打开）
@@ -23,6 +23,33 @@ const form = reactive({
 
 const saving = ref(false);
 const error = ref<string | null>(null);
+
+// 契约 AI 起草（issue #135）：仅新建态；idea 不落库，草案填入表单可改可弃
+const idea = ref('');
+const drafting = ref(false);
+
+async function draftContract() {
+  if (idea.value.trim() === '') {
+    error.value = '请先填写一句话核心想法';
+    return;
+  }
+  drafting.value = true;
+  error.value = null;
+  try {
+    const draft = await api.post<ContractDraftResponse>('/api/books/contract-draft', {
+      idea: idea.value,
+      title: form.title,
+      genre: form.genre,
+    });
+    form.genre = draft.genre;
+    form.tone = draft.tone;
+    form.promise = draft.promise;
+  } catch (cause) {
+    error.value = errorMessage(cause);
+  } finally {
+    drafting.value = false;
+  }
+}
 
 async function submit() {
   if (form.title.trim() === '') {
@@ -64,6 +91,23 @@ async function submit() {
         <label class="editor-label">书名
           <input v-model="form.title" class="input" type="text" placeholder="书名" />
         </label>
+
+        <template v-if="!isEdit">
+          <label class="editor-label">一句话核心想法（AI 起草用，不落库）
+            <textarea v-model="idea" class="input" rows="2" placeholder="如：重生回到被灭门前，靠前世记忆步步为营复仇"></textarea>
+          </label>
+          <div class="form-actions">
+            <button
+              class="btn"
+              type="button"
+              :disabled="drafting"
+              title="按书名与核心想法起草题材/基调/承诺，填入下方表单可修改"
+              @click="draftContract"
+            >
+              {{ drafting ? '起草中……' : 'AI 起草契约' }}
+            </button>
+          </div>
+        </template>
 
         <div class="form-grid">
           <label class="editor-label">题材
