@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { onUnmounted, computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
 import BookNav from '../components/BookNav.vue';
@@ -115,7 +115,11 @@ watch(currentChapterInput, async () => {
     } catch (cause) {
       actionError.value = errorMessage(cause);
     }
-  });
+  }, 300);
+});
+
+onUnmounted(() => {
+  if (foreshadowTimer !== null) clearTimeout(foreshadowTimer);
 });
 
 function openEditor(kind: FactKind, mode: 'create' | 'edit', record?: Record<string, unknown>) {
@@ -191,10 +195,10 @@ onMounted(load);
 
     <!-- F30（D9 #75）：四大节锚点 tab + 计数 -->
     <nav class="facts-anchor">
-      <a href="#facts-characters">角色运行时（{{ characters.length }}）</a>
       <a href="#facts-relations">人物关系图（{{ relations.length }}）</a>
-      <a href="#facts-timeline">时间轴（{{ timeline.length }}）</a>
       <a href="#facts-foreshadows">伏笔账本（{{ foreshadows.length }}）</a>
+      <a href="#facts-characters">角色运行时（{{ characters.length }}）</a>
+      <a href="#facts-timeline">时间轴（{{ timeline.length }}）</a>
     </nav>
 
     <div v-if="loading" class="panel muted">加载中……</div>

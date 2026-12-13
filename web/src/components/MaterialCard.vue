@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { MATERIAL_FIELDS } from '../materialSchema';
 import { MATERIAL_TYPE_LABELS, type Material } from '../types';
+import { formatTime } from '../utils/format';
 
 const props = defineProps<{ material: Material }>();
 const emit = defineEmits<{ edit: []; remove: [] }>();
@@ -40,7 +41,7 @@ function payloadText(material: Material): string {
     <div class="material-foot">
       <span v-for="tag in props.material.tags" :key="tag" class="chip chip-static">{{ tag }}</span>
       <span class="muted small">{{ sourceText(props.material) }}</span>
-      <span class="muted small foot-time">更新于 {{ props.material.updatedAt.slice(0, 16).replace('T', ' ') }}</span>
+      <span class="muted small foot-time">更新于 {{ formatTime(props.material.updatedAt) }}</span>
     </div>
   </article>
 </template>

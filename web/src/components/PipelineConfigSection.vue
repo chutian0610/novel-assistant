@@ -72,7 +72,9 @@ onMounted(async () => {
     </div>
     <div v-if="loading" class="muted">加载中……</div>
     <template v-else>
-      <div class="form-grid">
+      <details class="config-tuning" open>
+        <summary class="muted small">跑批行为（介入点预设 / 连跑上限 / 前文摘要）</summary>
+        <div class="form-grid">
         <label>
           <span>介入点预设</span>
           <select v-model="form.mode" class="select">
@@ -90,6 +92,7 @@ onMounted(async () => {
           <input v-model.number="form.recentSummariesLimit" class="input" type="number" min="0" max="10" step="1" />
         </label>
       </div>
+      </details>
       <details class="config-tuning">
         <summary class="muted small">检测调优（雷达预警 / 跨章查重，默认即可）</summary>
         <div class="form-grid">

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { CharacterRelation } from '../types';
 
 /**
@@ -53,6 +53,15 @@ const EDGE_FOCUS_THRESHOLD = 15;
 const focusName = ref<string>('');
 const focused = computed(() => props.relations.length > EDGE_FOCUS_THRESHOLD);
 
+// spec：>15 条时默认只画选中角色的关联边——无选中则自动取第一个角色
+watch(
+  focused,
+  (focusedNow) => {
+    if (focusedNow && focusName.value === '') focusName.value = nodes.value[0]?.name ?? '';
+  },
+  { immediate: true }
+);
+
 const visibleEdges = computed(() => {
   if (!focused.value || focusName.value === '') return props.relations;
   return props.relations.filter((edge) => edge.fromName === focusName.value || edge.toName === focusName.value);
@@ -80,7 +89,7 @@ const edges = computed<GraphEdge[]>(() =>
 <template>
   <div v-if="focused" class="relation-focus">
     <select class="input select-input" v-model="focusName">
-      <option value="">选择角色看其关联（边过多已隐藏全图）</option>
+      <option value="" disabled>选择角色（边过多，默认只画选中角色的关联）</option>
       <option v-for="node in nodes" :key="node.name" :value="node.name">{{ node.name }}</option>
     </select>
     <span class="muted small">共 {{ props.relations.length }} 条关系，全图标签互相覆盖不可读</span>

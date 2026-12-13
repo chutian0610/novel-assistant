@@ -5,6 +5,7 @@ import { api, errorMessage } from '../api';
 import type { ReferenceBook, ReferenceListResponse } from '../types';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import { useConfirm } from '../composables/useModal';
+import { formatTime } from '../utils/format';
 
 // D8 #74（F19）：原生 confirm/alert 换异步确认对话框
 const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = useConfirm();
@@ -127,7 +128,7 @@ onMounted(load);
             <span class="muted small">共 {{ book.chapterCount }} 章</span>
             <span class="muted small">已抽取 {{ book.extractedCount }}/{{ book.chapterCount }} 章</span>
             <span v-if="book.pendingItemCount > 0" class="chip chip-static accent-chip">{{ book.pendingItemCount }} 条待确认</span>
-            <span class="muted small foot-time">上传于 {{ book.createdAt.slice(0, 16).replace('T', ' ') }}</span>
+            <span class="muted small foot-time">上传于 {{ formatTime(book.createdAt) }}</span>
           </div>
         </article>
       </div>

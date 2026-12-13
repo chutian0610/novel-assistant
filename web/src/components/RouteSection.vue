@@ -113,7 +113,7 @@ function isDirty(task: TaskType): boolean {
   if (!snapshot || !draft) return false;
   return (
     draft.providerId !== snapshot.providerId ||
-    draft.model !== snapshot.model ||
+    draft.model.trim() !== snapshot.model ||
     draft.effort !== snapshot.effort ||
     draft.enabled !== snapshot.enabled
   );
@@ -201,7 +201,7 @@ function resultText(task: TaskType): string {
             class="btn"
             type="button"
             :disabled="rows[task].testing"
-            title="按已保存的路由配置发起最小调用；改动需先点「保存」"
+            title="按已保存的路由配置发起最小调用；改动需先点「保存全部」"
             @click="runTest(task)"
           >
             {{ rows[task].testing ? '测试中……' : '测试连通' }}

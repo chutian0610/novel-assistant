@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { MATERIAL_FIELDS } from '../materialSchema';
 import { MATERIAL_TYPE_LABELS, type BookMaterialItem } from '../types';
+import { formatTime } from '../utils/format';
 
 const props = defineProps<{ item: BookMaterialItem }>();
 const emit = defineEmits<{ override: []; remove: [] }>();
@@ -45,7 +46,7 @@ function sourceText(): string {
     <div class="material-foot">
       <span v-for="field in item.overriddenFields" :key="field" class="chip chip-static override-chip">{{ field }}</span>
       <span class="muted small">{{ sourceText() }}</span>
-      <span class="muted small foot-time">引用于 {{ item.addedAt.slice(0, 16).replace('T', ' ') }}</span>
+      <span class="muted small foot-time">引用于 {{ formatTime(item.addedAt) }}</span>
     </div>
   </article>
 </template>
