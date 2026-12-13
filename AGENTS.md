@@ -20,4 +20,4 @@ Single-context: `CONTEXT.md` + `docs/adr/` at the repo root. See `docs/agents/do
 
 ### Checks
 
-`npm test`（vitest，~3s）+ `npm run typecheck`（tsc + vue-tsc）。改动后先跑这两条；改前端交互后另跑 `npm run test:e2e`（Playwright，~12s）。CI（`.github/workflows/ci.yml`）对 PR 与 main 强制执行。dev 服务器环境变量、隔离实例与长跑实验纪律见 `docs/dev-guide.md`「环境与启动」。
+`npm test`（vitest，~3s）+ `npm run typecheck` + `npm run lint`。改动后先跑这三条；改前端交互后另跑 `npm run test:e2e`（Playwright，~12s；跑前确认 8811/5176 无残留进程，pretest 钩子会拦——直接调 playwright 不会）。CI（`.github/workflows/ci.yml`）对 PR 与 main 强制执行。review 规则见 [CODING_STANDARDS.md](CODING_STANDARDS.md)。dev 服务器环境变量、隔离实例与长跑实验纪律见 `docs/dev-guide.md`「环境与启动」。
