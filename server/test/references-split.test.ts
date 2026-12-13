@@ -2,6 +2,26 @@ import { expect, it } from 'vitest';
 import { strToU8, zipSync } from 'fflate';
 import { createTestApp, seedMaterial, seedReference, type TestChapterInput } from './helpers';
 
+/** so-novel/EPUB4J 形态：opf 标签带 opf: 命名空间前缀（#114），其余与 buildEpub 同构 */
+function buildEpubWithPrefixedOpf(chapters: TestChapterInput[], bookTitle = '拆书测试·前缀epub'): Buffer {
+  const files: Record<string, Uint8Array> = {
+    'META-INF/container.xml': strToU8(
+      `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`
+    ),
+    'OEBPS/content.opf': strToU8(
+      `<?xml version='1.0' encoding='UTF-8' standalone='no' ?><opf:package version="2.0" unique-identifier="BookId" xmlns:opf="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><opf:metadata><dc:title>${bookTitle}</dc:title></opf:metadata><opf:manifest>${chapters
+        .map((_, i) => `<opf:item id="c${i}" href="c${i}.xhtml" media-type="application/xhtml+xml" />`)
+        .join('')}</opf:manifest><opf:spine>${chapters.map((_, i) => `<opf:itemref idref="c${i}"/>`).join('')}</opf:spine></opf:package>`
+    ),
+  };
+  for (const [i, chapter] of chapters.entries()) {
+    files[`OEBPS/c${i}.xhtml`] = strToU8(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>${chapter.title}</title></head><body><h2>${chapter.title}</h2><p>${chapter.content}</p></body></html>`
+    );
+  }
+  return Buffer.from(zipSync(files));
+}
+
 /** 用 fflate 构造最小 epub：container.xml → OPF（manifest+spine）→ 逐章 XHTML */
 function buildEpub(chapters: TestChapterInput[], bookTitle = '拆书测试·epub'): Buffer {
   const files: Record<string, Uint8Array> = {
@@ -92,6 +112,21 @@ it('epub 上传按 spine 顺序解析文本并分章，书名取自元数据', a
   expect(res.body.chapters[0]!.content).toContain('古钟自鸣');
   expect(res.body.chapters[0]!.content).toContain('"出路"'); // HTML 实体解码
   expect(res.body.chapters[0]!.content).not.toMatch(/<\/?(p|h[1-6]|html|body|head)\b/i); // 标签已剥离
+});
+
+it('epub opf 带命名空间前缀（so-novel 形态）同样解析成功（#114）', async () => {
+  const { request } = createTestApp();
+  const epub = buildEpubWithPrefixedOpf(
+    [
+      { title: '第一章 拜师', content: '他在演武场站了一夜。' },
+      { title: '第二章 出山', content: '她提剑下山。' },
+    ],
+    '前缀形态·测试'
+  );
+  const res = await request.postRaw('/api/references?format=epub', epub, 'application/epub+zip');
+  expect(res.status).toBe(201);
+  expect(res.body.title).toBe('前缀形态·测试');
+  expect(res.body.chapters.map((c) => c.title)).toEqual(['第一章 拜师', '第二章 出山']);
 });
 
 it('上传校验：未知 format / 空 txt / 分不出章节 / 文件超限分别报错', async () => {
