@@ -9,7 +9,8 @@ import { api, createBook, deleteBook, seedSuspension } from './helpers';
  */
 
 test('审批收件箱：按章分组渲染，批量勾选放行 + 已处理折叠（#70）', async ({ page }) => {
-  const bookId = await createBook('e2e收件箱书');
+  // 目标章长 300（带 180~450）：夹具草稿 241 字落带内——字数轮（#169）不干扰批量放行断言
+  const bookId = await createBook('e2e收件箱书', { targetChapterLength: 300 });
   seedSuspension(bookId, 1, 3);
 
   await page.goto(`/#/books/${bookId}/suspensions`);
