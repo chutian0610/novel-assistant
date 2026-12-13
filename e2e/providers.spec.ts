@@ -81,6 +81,7 @@ test('测试连接：不可达地址显示连通失败提示（#98）', async ({
   await page.goto('/#/settings');
   await page.getByRole('button', { name: '新增供应商' }).click();
   const form = page.locator('form.provider-form');
+  // 环回 + 未监听端口：立即 ECONNREFUSED，不依赖真实 LLM 服务（192.0.2.x 保留地址在部分网络是黑洞丢包，不具确定性）
   await form.getByLabel('Base URL').fill('http://127.0.0.1:1/v1');
   // 模型为空时按钮禁用
   const testBtn = form.getByRole('button', { name: '测试连接' });

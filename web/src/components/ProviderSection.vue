@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
 import { api, errorMessage } from '../api';
-import { PROVIDER_KIND_LABELS, type Provider, type ProviderKind } from '../types';
+import { PROVIDER_KIND_LABELS, type Provider, type ProviderKind, type ProviderTestResult } from '../types';
 import ConfirmDialog from './ConfirmDialog.vue';
 import { useConfirm } from '../composables/useModal';
 
@@ -49,28 +49,46 @@ const fetchButtonLabel = computed(() => {
 
 // 供应商级连通检测（#98）：表单当前值直接打探针，保存前即可验证
 const testingConn = ref(false);
-const connResult = ref<{ ok: boolean; latencyMs: number; error?: string } | null>(null);
+const connResult = ref<ProviderTestResult | null>(null);
 
-// baseUrl/apiKey/model 任一变更后旧检测结果作废
+// baseUrl/apiKey/model/kind 任一变更后旧检测结果作废（kind 决定探针端点，也须作废）
 watch(
-  () => [form.baseUrl, form.apiKey, form.model],
+  () => [form.baseUrl, form.apiKey, form.model, form.kind],
   () => {
     connResult.value = null;
   }
 );
 
 async function testConnection() {
+  // 竞态守卫（同 fetchModels）：await 期间表单可继续编辑；快照含 kind（决定探针端点），
+  // 并要求表单本身未切换（openCreate/openEdit 会重置 connResult 但挡不住在途响应回填到另一个供应商的表单）
+  const snapshot = {
+    visible: formVisible.value,
+    editingId: editingId.value,
+    baseUrl: form.baseUrl,
+    apiKey: form.apiKey,
+    model: form.model.trim(),
+    kind: form.kind,
+  };
+  const stale = () =>
+    formVisible.value !== snapshot.visible ||
+    editingId.value !== snapshot.editingId ||
+    form.baseUrl !== snapshot.baseUrl ||
+    form.apiKey !== snapshot.apiKey ||
+    form.model.trim() !== snapshot.model ||
+    form.kind !== snapshot.kind;
   testingConn.value = true;
   connResult.value = null;
   try {
-    connResult.value = await api.post<{ ok: boolean; latencyMs: number; error?: string }>('/api/settings/provider-test', {
-      baseUrl: form.baseUrl,
-      apiKey: form.apiKey,
-      model: form.model.trim(),
-      kind: form.kind,
+    const res = await api.post<ProviderTestResult>('/api/settings/provider-test', {
+      baseUrl: snapshot.baseUrl,
+      apiKey: snapshot.apiKey,
+      model: snapshot.model,
+      kind: snapshot.kind,
     });
+    if (!stale()) connResult.value = res;
   } catch (cause) {
-    connResult.value = { ok: false, latencyMs: 0, error: errorMessage(cause) };
+    if (!stale()) connResult.value = { ok: false, latencyMs: 0, provider: null, model: snapshot.model, baseUrl: snapshot.baseUrl, error: errorMessage(cause) };
   } finally {
     testingConn.value = false;
   }
@@ -205,7 +223,7 @@ async function remove(provider: Provider) {
               class="btn btn-ghost"
               type="button"
               :disabled="testingConn || form.baseUrl === '' || form.model.trim() === ''"
-              title="用表单当前的 Base URL / API Key / 模型发起最小探测（对话任务打 chat/completions，向量化任务打 /embeddings）"
+              title="用表单当前的 Base URL / API Key / 模型发起最小探测（对话类型打 /chat/completions，向量化类型打 /embeddings）"
               @click="testConnection"
             >
               {{ testingConn ? '测试中……' : '测试连接' }}

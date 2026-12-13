@@ -136,7 +136,7 @@ it('DELETE 删除供应商；引用它的路由被自动置空', async () => {
 // ---------- 模型列表拉取（#96 供应商模型下拉） ----------
 
 /** 测试内起 canned 上游服务（真 HTTP，非 mock——测试范式）：响应状态码/体由用例指定 */
-async function startModelListServer(
+async function startCannedUpstream(
   handler: (req: IncomingMessage, res: ServerResponse) => void
 ): Promise<{ url: string; close: () => Promise<void> }> {
   const server = http.createServer(handler);
@@ -160,7 +160,7 @@ it('provider-models 缺 baseUrl 或 URL 非法返回 400', async () => {
 
 it('provider-models 200 成功路径：去重保序返回模型列表', async () => {
   const { request } = createTestApp();
-  const upstream = await startModelListServer((_req, res) => {
+  const upstream = await startCannedUpstream((_req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ object: 'list', data: [{ id: 'bge-m3' }, { id: 'qwen3' }, { id: 'bge-m3' }] }));
   });
@@ -184,7 +184,7 @@ it('provider-models 上游各异常形态均映射 502 且带可读原因', asyn
     { name: '上游 5xx', status: 500, body: 'internal error', expect: 'HTTP 500' },
   ];
   for (const tc of cases) {
-    const upstream = await startModelListServer((_req, res) => {
+    const upstream = await startCannedUpstream((_req, res) => {
       res.writeHead(tc.status ?? 200, { 'content-type': 'application/json' });
       res.end(tc.body);
     });
@@ -243,7 +243,7 @@ it('provider-test 上游不可达：200 + ok:false + 可读原因（chat 探针�
 
 it('provider-test chat 探针成功：ok:true + 延迟', async () => {
   const { request } = createTestApp();
-  const upstream = await startModelListServer((req, res) => {
+  const upstream = await startCannedUpstream((req, res) => {
     if (!req.url?.endsWith('/chat/completions')) {
       res.writeHead(404).end();
       return;
@@ -259,7 +259,7 @@ it('provider-test chat 探针成功：ok:true + 延迟', async () => {
     });
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(true);
-    expect(res.body.latencyMs).toBeTypeOf('number');
+    expect(res.body.latencyMs).toBeGreaterThanOrEqual(0);
     expect(res.body.model).toBe('m1');
   } finally {
     await upstream.close();
@@ -268,7 +268,7 @@ it('provider-test chat 探针成功：ok:true + 延迟', async () => {
 
 it('provider-test embedding 探针成功 + 鉴权失败均如实上报', async () => {
   const { request } = createTestApp();
-  const upstream = await startModelListServer((req, res) => {
+  const upstream = await startCannedUpstream((req, res) => {
     if (req.url?.endsWith('/embeddings')) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ data: [{ embedding: [0.1, 0.2] }], model: 'e1' }));
@@ -283,6 +283,7 @@ it('provider-test embedding 探针成功 + 鉴权失败均如实上报', async (
       model: 'e1',
       kind: 'embedding',
     });
+    expect(okRes.status).toBe(200);
     expect(okRes.body.ok).toBe(true);
 
     const badRes = await request.post('/api/settings/provider-test', {
@@ -290,6 +291,7 @@ it('provider-test embedding 探针成功 + 鉴权失败均如实上报', async (
       model: 'm1',
       kind: 'chat',
     });
+    expect(badRes.status).toBe(200);
     expect(badRes.body.ok).toBe(false);
     expect(badRes.body.error).toContain('HTTP 401');
   } finally {

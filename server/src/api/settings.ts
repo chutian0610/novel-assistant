@@ -88,7 +88,7 @@ const routePutSchema = z
   })
   .refine((body) => Object.keys(body).length > 0, '至少提供一个要更新的字段');
 
-/** 设置模块：供应商管理 + 任务路由表 + 模型列表拉取 + 路由连通性测试 */
+/** 设置模块：供应商管理 + 任务路由表 + 模型列表拉取 + 供应商级连通检测 + 路由连通性测试 */
 export function settingsRoutes(deps: { db: DB; llm: LLMProvider }) {
   const { db, llm } = deps;
   const app = new Hono();
@@ -211,12 +211,15 @@ export function settingsRoutes(deps: { db: DB; llm: LLMProvider }) {
   // ---------- 供应商级连通检测（#98 保存前用表单值直接测试） ----------
 
   // 同 /provider-models 的信任模型：按表单当前值直接探测，仅限本地单用户部署。
-  // 构造临时 ResolvedRoute 调入生成入口（chatCompletion/embedCompletion），openai.ts 零新增代码
+  // 不经 LLMProvider 接缝：构造临时 ResolvedRoute 调入生成入口（chatCompletion/embedCompletion）——
+  // 参数是设置表单值而非库中任务路由，网络出口仍收敛在 openai.ts 白名单（#96/#98 裁决），openai.ts 零新增代码。
+  // 超时取舍：探针继承生成链路的 LLM_TIMEOUT_MS（默认 300s）——与 /routes/:task/test 一致；黑洞上游会让按钮转 5 分钟，
+  // 收敛须给 openai.ts 加探针档位，与零新增约束冲突，留后续票定夺
   const providerTestSchema = z.object({
     baseUrl: z.string().trim().refine(isHttpUrl, 'Base URL 必须是 http(s) 地址'),
     apiKey: z.string().max(500, 'API Key 过长').default(''),
     model: z.string().trim().min(1, '模型不能为空').max(200, '模型名过长'),
-    kind: z.enum(['chat', 'embedding']),
+    kind: providerKindSchema,
   });
 
   app.post('/provider-test', async (c) => {

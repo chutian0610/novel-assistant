@@ -8,9 +8,9 @@ const ERROR_BODY_LIMIT = 300;
 
 /**
  * 对 OpenAI 兼容服务发起一次 chat/completions 调用。
- * 生成分支（chat/embeddings）只允许被 LLMProvider 的实现调用（见架构纪律测试）；
- * /models 管理分支（listModels）由 api/settings.ts 直调——不经 LLMProvider 接缝：
- * 参数是设置表单值而非库中任务路由，网络出口仍收敛在本文件白名单（#96 裁决）。
+ * 生成分支（chat/embeddings）只允许被 LLMProvider 的实现与设置页连通检测（#98 api/settings.ts 直调）调用；
+ * /models 管理分支（listModels）同理由 api/settings.ts 直调——均不经 LLMProvider 接缝：
+ * 参数是设置表单值而非库中任务路由，网络出口仍收敛在本文件白名单（#96/#98 裁决）。
  */
 export async function chatCompletion(route: ResolvedRoute, req: ChatRequest): Promise<ChatResult> {
   const url = `${route.baseUrl.replace(/\/+$/, '')}/chat/completions`;
