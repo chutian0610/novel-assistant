@@ -41,7 +41,7 @@ start() {
   mkdir -p "$(dirname "$LOG_FILE")"
   # setsid 完全脱离会话；日志落 data/（/tmp 会被系统清理且进程死后无从诊断）。
   # 直接起 tsx 入口（带锚点参数），不走 npm start——避免第二次重复构建（#109 审查 P3-1）
-  setsid env PORT="$PORT" npx tsx server/src/index.ts --from-serve > "$LOG_FILE" 2>&1 < /dev/null &
+  setsid env PORT="$PORT" NOVEL_ENV=production npx tsx server/src/index.ts --from-serve > "$LOG_FILE" 2>&1 < /dev/null &
 
   # 最坏耗时约 90s（30 轮 × 单轮最坏 2s curl 超时 + 1s sleep）
   for _ in $(seq 1 30); do

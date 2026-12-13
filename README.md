@@ -25,7 +25,7 @@ npm run dev        # 一条命令同时启动后端(:8788)与前端(:5173)
 生产模式（单进程托管前端构建产物）：
 
 ```bash
-npm start          # 构建 web + 前台启动服务，访问 http://localhost:8788
+npm start          # 构建 web + 前台启动生产服务，访问 http://localhost:8788（库默认 ~/.novel-assistant/data.sqlite）
 npm run serve:start / serve:stop / serve:status  # 生产实例后台化启停（日志 data/serve.log）
 ```
 
@@ -76,7 +76,7 @@ data/                # 运行时 SQLite 数据（gitignore，不入仓库）
 | 命令 | 说明 |
 | --- | --- |
 | `npm run dev` | 开发模式（后端 tsx watch + 前端 vite，/api 代理） |
-| `npm start` | 生产模式（构建前端 + 单进程托管，前台） |
+| `npm start` | 生产模式（构建前端 + 单进程托管，前台，库默认 `~/.novel-assistant/data.sqlite`） |
 | `npm run serve:start` 等 | 生产实例后台化启停与状态（#108） |
 | `npm test` / `npm run test:watch` | 后端测试 |
 | `npm run typecheck` | 全仓类型检查 |
@@ -86,7 +86,7 @@ data/                # 运行时 SQLite 数据（gitignore，不入仓库）
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `PORT` | `8788` | 后端端口 |
-| `DB_PATH` | `data/novel-assistant.sqlite` | SQLite 库文件路径 |
+| `DB_PATH` | 开发 `data/dev.sqlite`；生产 `~/.novel-assistant/data.sqlite` | SQLite 库文件路径（由 `NOVEL_ENV` 区分，显式设置时永远优先） |
 | `WEB_DIST` | `web/dist` | 生产模式静态资源目录 |
 | `BACKEND_ORIGIN`（vite） | `http://localhost:8788` | dev 代理的后端地址 |
 | `LLM_TIMEOUT_MS` | `300000` | 单次 LLM 请求超时（毫秒） |

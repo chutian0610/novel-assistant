@@ -123,7 +123,7 @@ const llm = new FakeLLM({
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `PORT` | `8788` | 后端端口 |
-| `DB_PATH` | `data/dev.sqlite` | SQLite 库文件路径（相对路径以仓库根为工作目录） |
+| `DB_PATH` | 开发 `data/dev.sqlite`；生产 `~/.novel-assistant/data.sqlite` | SQLite 库文件路径；由 `NOVEL_ENV` 区分（显式设置时永远优先） |
 | `WEB_DIST` | `web/dist` | 生产模式静态资源目录（存在 `index.html` 才托管） |
 | `BACKEND_ORIGIN`（vite） | `http://localhost:8788` | dev 代理 `/api` 与 `/health` 的目标 |
 | `LLM_TIMEOUT_MS` | `300000` | 单次 LLM 请求超时（毫秒）。思考型/本地模型生成长输出常超 30s，勿调回小值 |
@@ -132,13 +132,13 @@ const llm = new FakeLLM({
 | `STRUCTURED_MAX_TOKENS` | `32768` | 结构化任务（outline/extract/verify/analyze/fix）的输出预算，同理需容纳思考段 |
 
 - 开发：`npm run dev`（后端 tsx watch :8788 + vite :5173，浏览器开 5173）——干净起点（演示/截图/排障基准）；日常开发与实验走隔离实例（见下），默认开发库平时不落真实数据。
-- 生产：`npm start`（构建 web + 单进程托管 :8788，前台）。后台化管理：`npm run serve:start / serve:stop / serve:status`（setsid 脱离会话、日志 data/serve.log、启动后健康检查轮询，PORT 可环境变量覆盖）。
+- 生产：`npm start`（构建 web + 单进程托管 :8788，前台）与 `npm run serve:start / serve:stop / serve:status`（后台化管理，setsid 脱离会话、日志 data/serve.log、健康检查轮询）——库默认 `~/.novel-assistant/data.sqlite`（数据与代码分离，#110；显式 `DB_PATH` 可覆盖），目录不存在自动创建。
 - 端口冲突：后端 `PORT=xxxx npm run dev`，同时给 vite 设 `BACKEND_ORIGIN=http://localhost:xxxx`。
 - LLM 配置不走环境变量：在设置页（`/api/settings/*`）配置供应商与任务路由，运行时切换即时生效。
 - 隔离实例（事实上的主力开发环境：验收/试验/长跑实验，不碰开发库）：`npm run dev:isolated`——后端 `:8801` + 独立库 `data/local.sqlite` + 前端 `:5175`。健康检查：`curl http://localhost:8801/health`。
 - e2e 冒烟：`npm run test:e2e`（Playwright）自带第三套环境——后端 `:8811` + 前端 `:5176` + 库 `data/e2e.sqlite`。每轮启动前由 `e2e:server` 脚本清空重建，用例经 API 自建数据、互不依赖库的既往状态。
 
-三套环境端口互不重叠（dev 8788/5173、隔离 8801/5175、e2e 8811/5176），可并存。术语（开发库/隔离库/临时库/e2e 库）以根目录 [GLOSSARY.md](../GLOSSARY.md) 为准。`data/` 库文件归属与重置（统一入口 `npm run db:reset <dev|local|e2e|all>`）：
+三套环境端口互不重叠（dev 8788/5173、隔离 8801/5175、e2e 8811/5176），可并存；生产实例（8788）与 dev 同端口，勿同时起。术语（开发库/生产库/隔离库/临时库/e2e 库）以根目录 [GLOSSARY.md](../GLOSSARY.md) 为准。`data/` 库文件归属与重置（统一入口 `npm run db:reset <dev|local|e2e|all>`）：
 
 ```
 data/
@@ -150,7 +150,8 @@ data/
 
 | 文件 | 归属 | 重置 |
 | --- | --- | --- |
-| `data/dev.sqlite` | 开发/生产默认库 | `npm run db:reset dev`（停进程后执行，下次启动自动重建迁移） |
+| `data/dev.sqlite` | 开发库 | `npm run db:reset dev`（停进程后执行，下次启动自动重建迁移） |
+| `~/.novel-assistant/data.sqlite` | 生产库（正式使用，#110） | `npm run db:reset prod`（须显式点名，不在 `all` 范围内） |
 | `data/local.sqlite` | 隔离实例手动验收/仿真库 | `npm run db:reset local`；长跑实验收尾清数据即此命令 |
 | `data/e2e.sqlite` | Playwright 冒烟库 | 每轮自动清；手动重置 `npm run db:reset e2e` |
 
