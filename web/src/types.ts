@@ -38,6 +38,8 @@ export interface Provider {
   apiKey: string;
   model: string;
   kind: ProviderKind;
+  /** 持久化模型列表（#99）：最近一次成功拉取并保存的结果，任务路由覆写模型下拉复用 */
+  models: string[];
   enabled: boolean;
   createdAt: string;
   updatedAt: string;

@@ -298,3 +298,58 @@ it('provider-test embedding 探针成功 + 鉴权失败均如实上报', async (
     await upstream.close();
   }
 });
+
+// ---------- 供应商持久化模型列表（#99） ----------
+
+it('POST 带 models 落库、GET 返回解析数组', async () => {
+  const { db, request } = createTestApp();
+  const res = await request.post('/api/settings/providers', {
+    ...VALID,
+    name: '带列表',
+    models: ['bge-m3', 'qwen3', 'bge-m3'],
+  });
+  expect(res.status).toBe(201);
+  // 保存路径原样往返（去重只发生在拉取端 pickModelIds，不在保存时）
+  expect(res.body.models).toEqual(['bge-m3', 'qwen3', 'bge-m3']);
+
+  const row = db.prepare('SELECT models_json FROM llm_providers WHERE id = ?').get(res.body.id) as { models_json: string };
+  expect(row.models_json).toBe(JSON.stringify(['bge-m3', 'qwen3', 'bge-m3']));
+
+  const list = await request.get('/api/settings/providers');
+  expect(list.body.find((p: { id: number }) => p.id === res.body.id).models).toEqual(['bge-m3', 'qwen3', 'bge-m3']);
+});
+
+it('POST 不带 models 落空列表；PATCH 不传 models 保留库中值，传则覆盖', async () => {
+  const { request } = createTestApp();
+  const created = await request.post('/api/settings/providers', { ...VALID, name: '默认空' });
+  expect(created.body.models).toEqual([]);
+
+  const seeded = await request.post('/api/settings/providers', { ...VALID, name: '有列表', models: ['a', 'b'] });
+  expect(seeded.status).toBe(201);
+
+  const keep = await request.patch(`/api/settings/providers/${seeded.body.id}`, { name: '改名' });
+  expect(keep.status).toBe(200);
+  expect(keep.body.models).toEqual(['a', 'b']);
+
+  const overwrite = await request.patch(`/api/settings/providers/${seeded.body.id}`, { models: ['c'] });
+  expect(overwrite.body.models).toEqual(['c']);
+});
+
+it('models 非法形态返回 400（非数组 / 空 / 超长项 / 超限条数）', async () => {
+  const { request } = createTestApp();
+  const bad = await request.post('/api/settings/providers', { ...VALID, name: '坏列表', models: 'nope' });
+  expect(bad.status).toBe(400);
+
+  const emptyItem = await request.post('/api/settings/providers', { ...VALID, name: '空项', models: ['ok', '  '] });
+  expect(emptyItem.status).toBe(400);
+
+  const tooLong = await request.post('/api/settings/providers', { ...VALID, name: '超长项', models: ['x'.repeat(201)] });
+  expect(tooLong.status).toBe(400);
+
+  const tooMany = await request.post('/api/settings/providers', {
+    ...VALID,
+    name: '超限',
+    models: Array.from({ length: 201 }, (_, i) => `m${i}`),
+  });
+  expect(tooMany.status).toBe(400);
+});

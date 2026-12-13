@@ -33,6 +33,7 @@ interface ProviderRow {
   api_key: string;
   model: string;
   kind: string;
+  models_json: string;
   enabled: number;
   created_at: string;
   updated_at: string;
@@ -58,12 +59,16 @@ const ROUTE_WITH_PROVIDER_SELECT = `
 
 const providerKindSchema = z.enum(['chat', 'embedding']);
 
+// #99 持久化模型列表：设置页拉取结果随保存供应商落库；PATCH 不传 = 保留库中值（表单态过期不破坏存量列表）
+const providerModelsFieldSchema = z.array(z.string().trim().min(1).max(200, '模型名过长')).max(200, '模型列表最多 200 项');
+
 const providerCreateSchema = z.object({
   name: z.string().trim().min(1, '名称不能为空').max(100, '名称过长'),
   baseUrl: z.string().trim().refine(isHttpUrl, 'Base URL 必须是 http(s) 地址'),
   apiKey: z.string().max(500, 'API Key 过长').default(''),
   model: z.string().trim().min(1, '模型不能为空').max(200, '模型名过长'),
   kind: providerKindSchema.default('chat'),
+  models: providerModelsFieldSchema.optional(),
   enabled: z.boolean().default(true),
 });
 
@@ -74,6 +79,7 @@ const providerPatchSchema = z
     apiKey: z.string().max(500, 'API Key 过长').optional(),
     model: z.string().trim().min(1, '模型不能为空').max(200, '模型名过长').optional(),
     kind: providerKindSchema.optional(),
+    models: providerModelsFieldSchema.optional(),
     enabled: z.boolean().optional(),
   })
   .refine((body) => Object.keys(body).length > 0, '至少提供一个要更新的字段');
@@ -104,8 +110,10 @@ export function settingsRoutes(deps: { db: DB; llm: LLMProvider }) {
     const body = parseBody(providerCreateSchema, await readJson(c));
     assertNameFree(db, body.name);
     const info = db
-      .prepare('INSERT INTO llm_providers (name, base_url, api_key, model, kind, enabled) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(body.name, body.baseUrl, body.apiKey, body.model, body.kind, body.enabled ? 1 : 0);
+      .prepare(
+        'INSERT INTO llm_providers (name, base_url, api_key, model, kind, models_json, enabled) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(body.name, body.baseUrl, body.apiKey, body.model, body.kind, JSON.stringify(body.models ?? []), body.enabled ? 1 : 0);
     return c.json(toProviderJson(getProviderRow(db, Number(info.lastInsertRowid))), 201);
   });
 
@@ -117,7 +125,7 @@ export function settingsRoutes(deps: { db: DB; llm: LLMProvider }) {
 
     db.prepare(
       `UPDATE llm_providers
-       SET name = ?, base_url = ?, api_key = ?, model = ?, kind = ?, enabled = ?,
+       SET name = ?, base_url = ?, api_key = ?, model = ?, kind = ?, models_json = ?, enabled = ?,
            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
        WHERE id = ?`
     ).run(
@@ -126,6 +134,7 @@ export function settingsRoutes(deps: { db: DB; llm: LLMProvider }) {
       body.apiKey ?? existing.api_key,
       body.model ?? existing.model,
       body.kind ?? existing.kind,
+      body.models !== undefined ? JSON.stringify(body.models) : existing.models_json,
       (body.enabled ?? existing.enabled === 1) ? 1 : 0,
       id
     );
@@ -415,10 +424,22 @@ function toProviderJson(row: ProviderRow) {
     apiKey: row.api_key,
     model: row.model,
     kind: row.kind as 'chat' | 'embedding',
+    models: parseModelsJson(row.models_json),
     enabled: row.enabled === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+/** models_json 解析失败回退空列表（脏数据不炸列表接口） */
+function parseModelsJson(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((m): m is string => typeof m === 'string');
+  } catch {
+    return [];
+  }
 }
 
 function toRouteJson(row: RouteRow) {

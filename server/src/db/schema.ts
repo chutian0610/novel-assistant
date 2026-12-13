@@ -588,4 +588,9 @@ export const MIGRATIONS: readonly string[] = [
 
   CREATE INDEX idx_batch_runs_book ON batch_runs(book_id, status);
   `,
+  // v22：供应商持久化模型列表（#99）——设置页拉取的可用模型随保存落库，
+  // 任务路由覆写模型下拉复用；存量供应商默认空列表（覆写模型保持手填）
+  `
+  ALTER TABLE llm_providers ADD COLUMN models_json TEXT NOT NULL DEFAULT '[]';
+  `,
 ];

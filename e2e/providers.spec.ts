@@ -90,3 +90,34 @@ test('测试连接：不可达地址显示连通失败提示（#98）', async ({
   await testBtn.click();
   await expect(form.locator('.error-text')).toContainText('连通失败');
 });
+
+test('供应商模型列表持久化 → 任务路由覆写模型变下拉（#99）', async ({ page }) => {
+  const ctx = await api();
+  // 前置清场：删掉同名残留与 embed 路由指派（API 直操作，不依赖 UI）
+  const preList = await (await ctx.get('/api/settings/providers')).json();
+  for (const p of (Array.isArray(preList) ? preList : preList.items ?? [])) {
+    if (p.name === NAME) await ctx.delete(`/api/settings/providers/${p.id}`);
+  }
+  // API 建带模型列表的 embedding 供应商并指派到 embed 路由
+  const created = await ctx.post('/api/settings/providers', {
+    data: { name: NAME, baseUrl: 'http://localhost:11434/v1', apiKey: '', model: 'bge-m3', kind: 'embedding', enabled: true, models: ['bge-m3', 'qwen3'] },
+  });
+  expect(created.ok()).toBeTruthy();
+  const providerId = (await created.json()).id as number;
+  const assigned = await ctx.put('/api/settings/routes/embed', { data: { providerId, enabled: true } });
+  expect(assigned.ok()).toBeTruthy();
+
+  await page.goto('/#/settings');
+  // embed 行（向量化）的覆写模型应为下拉且含列表项与「留空用默认」
+  const combo = page.getByLabel('任务 向量化 的覆写模型');
+  await expect(combo).toBeVisible();
+  await expect(combo.locator('option', { has: page.getByText('bge-m3') }).first()).toBeAttached();
+  await expect(combo.locator('option', { has: page.getByText('qwen3') }).first()).toBeAttached();
+  // 其余行（未指派供应商）覆写模型仍是手填
+  await expect(page.getByLabel('任务 大纲 的覆写模型')).toHaveCount(0);
+
+  // 清场：路由取消指派 + 删供应商，不影响其他用例
+  await ctx.put('/api/settings/routes/embed', { data: { providerId: null, enabled: true } });
+  await ctx.delete(`/api/settings/providers/${providerId}`);
+  await ctx.dispose();
+});
