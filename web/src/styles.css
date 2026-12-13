@@ -7,7 +7,7 @@
   --accent: #2f6fed;
   --accent-dark: #255cd0;
   --danger: #d1242f;
-  --ok: #176f30; /* 5.54:1+（D6 #72 AA） */
+  --ok: #176f30; /* ≥5.52:1（D6 #72 AA，badge-ok on #e6f4ea 为最低 5.52） */
   --warn-text: #9a6700;
   --warn-bg: #fff8c5;
   --radius: 8px;
@@ -201,10 +201,7 @@ h3 {
   text-decoration: none;
   display: inline-block;
 }
-.btn:focus-visible,
-.btn-primary:focus-visible,
-.btn-ghost:focus-visible,
-.btn-danger-ghost:focus-visible {
+.btn:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -1473,15 +1470,26 @@ h3 {
   border-color: rgba(255, 255, 255, 0.14);
 }
 
-/* 嵌套卡片（D6 #72，F48）：panel 内层的 panel/echo-panel 去边框与底色，改顶部分隔线 */
-.panel .panel {
+/* 嵌套卡片（D6 #72，F48）：panel 内层卡片去边框与底色，改顶部分隔线。
+   命中对：outline 章卡（.outline-chapter）、settings 路由行（.route-row）、写作 echo（.echo-panel） */
+.panel .outline-chapter,
+.panel .route-row {
   border: none;
   border-top: 1px solid var(--border);
   border-radius: 0;
-  background: transparent;
 }
 .panel .echo-panel {
   border: none;
   border-top: 1px solid var(--border);
   border-radius: 0;
+}
+
+/* 书卡破坏性操作不与浏览主任务抢视觉（D8 #74，F35）：hover/键盘聚焦时显现 */
+.book-card .material-actions {
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.book-card:hover .material-actions,
+.book-card:focus-within .material-actions {
+  opacity: 1;
 }
