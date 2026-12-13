@@ -3,7 +3,7 @@ import type { ChatRequest, ChatResult, TaskType } from '../src/llm/types';
 import { LLMError } from '../src/llm/types';
 import { FakeLLM } from '../src/llm/fake';
 import { settleAllOrphans } from '../src/references/extract-runner';
-import { configureRoute, createTestApp, extractResult, extractQueue, runExtractTask, seedMaterial, seedReference, waitExtractRunSettled, type TestExtractionItem } from './helpers';
+import { configureRoute, createTestApp, extractResult, extractQueue, runExtractTask, seedMaterial, seedReference, waitExtractRunSettled, withZeroRetryDelay, type TestExtractionItem } from './helpers';
 
 const CHAPTER_1_ITEMS = [
   { type: 'setting', title: '玄天宗', content: '北境头号宗门，掌门陆沉舟。', payload: { category: '势力' } },
@@ -258,15 +258,17 @@ it('大文件分章后抽取可断点续跑：limit 控制批量，失败章节�
   expect(((await env.request.get('/api/references')).body as { items: { extractedCount: number }[] }).items[0]!.extractedCount).toBe(3);
 });
 
-it('LLM 返回非法 JSON 时该章失败且保持 pending', async () => {
-  const env = createTestApp();
-  await configureRoute(env.request, 'extract');
-  const reference = await seedReference(env.request, [{ title: '第一章 甲', content: '甲。' }]);
-  env.llm.script.respondSequence = { extract: [{ content: '这不是 JSON', model: 'fake' }] };
+it('LLM 返回非法 JSON 时该章失败且保持 pending（#130 后重试耗尽才收尾）', async () => {
+  await withZeroRetryDelay(async () => {
+    const env = createTestApp();
+    await configureRoute(env.request, 'extract');
+    const reference = await seedReference(env.request, [{ title: '第一章 甲', content: '甲。' }]);
+    env.llm.script.respondSequence = { extract: [{ content: '这不是 JSON', model: 'fake' }] };
 
-  const run = await runExtractTask(env.request, reference.id);
-  expect(run.summary?.failedChapters[0]!.error).toContain('JSON');
-  expect(((await env.request.get(`/api/references/${reference.id}`)).body as { chapters: { extractStatus: string }[] }).chapters[0]!.extractStatus).toBe('pending');
+    const run = await runExtractTask(env.request, reference.id);
+    expect(run.summary?.failedChapters[0]!.error).toContain('JSON');
+    expect(((await env.request.get(`/api/references/${reference.id}`)).body as { chapters: { extractStatus: string }[] }).chapters[0]!.extractStatus).toBe('pending');
+  });
 });
 
 it('LLM 条目混入非法项时仅丢弃非法项', async () => {
@@ -505,4 +507,66 @@ it('批量通过边界：未知参考书 404；空队列 accepted=0', async () =
   const empty = await env.request.post(`/api/references/${reference.id}/extractions/accept-all`, {});
   expect(empty.status).toBe(200);
   expect(empty.body).toMatchObject({ accepted: 0, conflicts: [], embedFailed: 0 });
+});
+
+// ---------- 解析失败重试（#130：M3.1 偶发截断 JSON，重试消化偶发故障） ----------
+
+/** 悬挂键截断：parse.ts 括号补全救不回的形态（值缺失），稳定产出 ExtractionParseError */
+const TRUNCATED_JSON = '{"materials":[{"type":"setting","title":"某设定","content":';
+
+it('解析失败重试：首轮截断 JSON、次轮好响应 → 章成功落盘（#130）', async () => {
+  await withZeroRetryDelay(async () => {
+  const llm = new FakeLLM();
+  const env = createTestApp(llm);
+  await configureRoute(env.request, 'extract');
+  const reference = await seedReference(env.request, [{ title: '第一章 甲', content: '甲章正文。' }]);
+  llm.script.respondSequence = { extract: [{ content: TRUNCATED_JSON, model: 'fake' }, extractResult(CHAPTER_1_ITEMS)] };
+
+  const settled = await runExtractTask(env.request, reference.id);
+  expect(settled.status).toBe('done');
+  expect(settled.summary?.stoppedReason).toBe('completed');
+  expect(settled.summary?.processedChapters).toBe(1);
+  // 首次解析失败 + 重试成功 = 2 次调用
+  expect(llm.calls.filter((call) => call.task === 'extract')).toHaveLength(2);
+  const detail = await env.request.get(`/api/references/${reference.id}`);
+  expect(detail.body.extractedCount).toBe(1);
+  });
+});
+
+it('解析失败重试：连续坏响应耗尽尝试 → failed 收尾，错误保留（#130）', async () => {
+  await withZeroRetryDelay(async () => {
+  const llm = new FakeLLM();
+  const env = createTestApp(llm);
+  await configureRoute(env.request, 'extract');
+  const reference = await seedReference(env.request, [{ title: '第一章 甲', content: '甲章正文。' }]);
+  llm.script.respondSequence = {
+    extract: [{ content: TRUNCATED_JSON, model: 'fake' }, { content: '这不是JSON', model: 'fake' }, { content: TRUNCATED_JSON, model: 'fake' }],
+  };
+
+  const settled = await runExtractTask(env.request, reference.id);
+  expect(settled.summary?.stoppedReason).toBe('failed');
+  expect(settled.summary?.failedChapters).toHaveLength(1);
+  expect(settled.summary?.failedChapters[0]!.error).toContain('不是合法的抽取 JSON');
+  // 3 次尝试全部打满
+  expect(llm.calls.filter((call) => call.task === 'extract')).toHaveLength(3);
+  // 失败章保持 pending 可续跑
+  const detail = await env.request.get(`/api/references/${reference.id}`);
+  expect(detail.body.extractedCount).toBe(0);
+  });
+});
+
+it('非解析错误不重试：LLMError 一次即 failed（#130）', async () => {
+  await withZeroRetryDelay(async () => {
+  const llm = new FakeLLM();
+  const env = createTestApp(llm);
+  await configureRoute(env.request, 'extract');
+  const reference = await seedReference(env.request, [{ title: '第一章 甲', content: '甲章正文。' }]);
+  llm.script.respondSequence = { extract: [new LLMError('网关超时'), extractResult(CHAPTER_1_ITEMS)] };
+
+  const settled = await runExtractTask(env.request, reference.id);
+  expect(settled.summary?.stoppedReason).toBe('failed');
+  expect(settled.summary?.failedChapters[0]!.error).toContain('网关超时');
+  // 仅 1 次调用：非解析错误不进重试循环
+  expect(llm.calls.filter((call) => call.task === 'extract')).toHaveLength(1);
+  });
 });

@@ -19,6 +19,32 @@ const EXTRACT_PREVIEW_CHARS = Number(process.env.EXTRACT_PREVIEW_CHARS) || 4_000
  * 长书的逐章抽取总时长压到约 1/N；默认保守 3 防网关限流。可用环境变量 EXTRACT_CONCURRENCY 调整。 */
 const EXTRACT_CONCURRENCY = Math.max(1, Number(process.env.EXTRACT_CONCURRENCY) || 3);
 
+/** 解析失败重试（issue #130）：M3.1 偶发输出截断 JSON（悬挂键截断连 parse.ts 括号补全都救不回），
+ * 实证失败章续跑重试一次即过——对 ExtractionParseError 退避重试消化偶发故障；默认 3 次尝试
+ * （1 次原调 + 2 次重试，比实证的「重试一次即过」留一档余量）；非解析错误维持一次失败即 failed 的原语义。
+ * 尝试数与退避基数均动态读环境变量（测试可注零延迟；延迟 0 合法，尝试数下限 1）。 */
+const getParseAttempts = (): number => {
+  const parsed = Number(process.env.EXTRACT_PARSE_ATTEMPTS);
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 3;
+};
+const getRetryDelayMs = (): number => Math.max(0, Number(process.env.EXTRACT_RETRY_DELAY_MS ?? 1_000));
+
+async function extractChapterWithRetry(llm: LLMProvider, chapterTitle: string, content: string): Promise<ExtractedMaterial[]> {
+  let lastError: ExtractionParseError | null = null;
+  for (let attempt = 1; attempt <= getParseAttempts(); attempt++) {
+    if (attempt > 1) await new Promise((resolve) => setTimeout(resolve, getRetryDelayMs() * (attempt - 1)));
+    try {
+      return await extractChapter(llm, chapterTitle, content);
+    } catch (cause) {
+      // 非 ExtractionParseError（含 RouteNotConfiguredError）不重试：路由丢失等原样抛出，
+      // 由调用方按原语义处理（停分发 / 入 failed）
+      if (!(cause instanceof ExtractionParseError)) throw cause;
+      lastError = cause;
+    }
+  }
+  throw lastError!;
+}
+
 const SYSTEM_PROMPT = `你是网文拆书助手，从给定章节中抽取四类素材：setting（设定卡：世界观/人物/物品/势力/地点）、trope（桥段：冲突模式与情节展开）、style（文风样本：场景描写与句式节奏）、skeleton（书骨骼：节奏曲线/卷纲结构/人物原型）。
 只输出 JSON，不要输出任何其他文字。格式：
 {"materials":[{"type":"setting","title":"素材标题","content":"素材正文","payload":{}}]}
@@ -68,7 +94,7 @@ export async function runExtraction(
     while (cursor < chapters.length && routeLost === null) {
       const chapter = chapters[cursor++]!;
       try {
-        const items = await extractChapter(llm, chapter.title, chapter.content);
+        const items = await extractChapterWithRetry(llm, chapter.title, chapter.content);
         db.transaction(() => {
           insertExtractionItems(
             db,
