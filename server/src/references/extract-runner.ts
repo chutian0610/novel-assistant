@@ -41,10 +41,6 @@ export interface ExtractRunRow {
  *  据此把上一进程遗留的 running/stopping 行标 interrupted。多实例共库不在支持范围。 */
 const active = new Map<number, Promise<void>>();
 
-export function isTaskAlive(runId: number): boolean {
-  return active.has(runId);
-}
-
 /** 创建任务行；同书已有 running/stopping 时违反部分唯一索引抛错（API 层映射 409） */
 function createTask(db: DB, referenceId: number): number {
   const info = db.prepare('INSERT INTO reference_extract_runs (reference_id) VALUES (?)').run(referenceId);
@@ -63,17 +59,21 @@ function finishTask(db: DB, runId: number, summary: ExtractTaskSummary): void {
 /** 优雅停：running → stopping；worker 在批界看到后收尾（无半成品批） */
 export function requestStop(db: DB, referenceId: number): ExtractRunRow | null {
   const row = getActiveTask(db, referenceId);
-  if (!row) return null;
+  if (row && !active.has(row.id)) settleIfOrphan(db, row); // 行 running 但无 worker → 先收口,避免 stop 楔死
+  if (!row || row.status !== 'running') return null;
   db.prepare("UPDATE reference_extract_runs SET status = 'stopping' WHERE id = ?").run(row.id);
   return { ...row, status: 'stopping' };
 }
 
 /** 惰性兜底：行仍 running/stopping 但进程内无活跃 Promise（重启漏网）→ 标 interrupted。
  *  就地改写传入行（status/stop_message/finished_at），调用方的投影与库一致。 */
+/** 孤儿收口的统一文案（settleIfOrphan 与 settleAllOrphans 共用,勿双写） */
+const ORPHAN_STOP_MESSAGE = '进程重启中断（已抽章节已落盘，重新发起即续跑）';
+
 export function settleIfOrphan(db: DB, row: ExtractRunRow): ExtractTaskStatus {
   if ((row.status === 'running' || row.status === 'stopping') && !active.has(row.id)) {
     row.status = 'interrupted';
-    row.stop_message = '进程重启中断（已抽章节已落盘，重新发起即续跑）';
+    row.stop_message = ORPHAN_STOP_MESSAGE;
     row.finished_at = new Date().toISOString();
     db.prepare(
       "UPDATE reference_extract_runs SET status = 'interrupted', stop_message = ?, finished_at = ? WHERE id = ?"
@@ -81,6 +81,13 @@ export function settleIfOrphan(db: DB, row: ExtractRunRow): ExtractTaskStatus {
     return 'interrupted';
   }
   return row.status;
+}
+
+/** 启动清理：上一进程遗留的 running/stopping 全部标 interrupted（单实例部署下启动即权威清理） */
+export function settleAllOrphans(db: DB): void {
+  db.prepare(
+    "UPDATE reference_extract_runs SET status = 'interrupted', stop_message = ?, finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status IN ('running', 'stopping')"
+  ).run(ORPHAN_STOP_MESSAGE);
 }
 
 export function getActiveTask(db: DB, referenceId: number): ExtractRunRow | null {
@@ -93,7 +100,7 @@ export function getActiveTask(db: DB, referenceId: number): ExtractRunRow | null
   );
 }
 
-/** 最新任务（活跃优先，供 GET extract-run；无任务返回 null） */
+/** 最新任务（部分唯一索引保证 running/stopping 恒为最新,供 GET extract-run；无任务返回 null） */
 export function getLatestTask(db: DB, referenceId: number): ExtractRunRow | null {
   return (
     (db
@@ -102,12 +109,7 @@ export function getLatestTask(db: DB, referenceId: number): ExtractRunRow | null
   );
 }
 
-/** 启动清理：上一进程遗留的 running/stopping 全部标 interrupted（单实例部署下启动即权威清理） */
-export function settleAllOrphans(db: DB): void {
-  db.prepare(
-    "UPDATE reference_extract_runs SET status = 'interrupted', stop_message = '进程重启中断（已抽章节已落盘，重新发起即续跑）', finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status IN ('running', 'stopping')"
-  ).run();
-}
+
 
 const EXTRACT_BATCH_LIMIT = 5;
 
@@ -159,15 +161,4 @@ export function startExtractTask(db: DB, llm: LLMProvider, referenceId: number):
   })();
   active.set(runId, promise);
   return runId;
-}
-
-/** 等待任务收尾（测试夹具：FakeLLM 即时返回，轮询兜底真实异步边界） */
-export async function waitTaskSettled(db: DB, referenceId: number, timeoutMs = 5000): Promise<ExtractRunRow> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const row = getLatestTask(db, referenceId);
-    if (row && row.status !== 'running' && row.status !== 'stopping') return row;
-    if (Date.now() > deadline) throw new Error(`任务未在 ${timeoutMs}ms 内收尾：${row ? row.status : '无任务'}`);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
 }

@@ -175,15 +175,18 @@ export function referencesRoutes(deps: { db: DB; llm: LLMProvider }) {
   // ---------- 逐章抽取（断点续跑） ----------
 
   // 发起拆书任务（#124 后台化）：202 立即返回任务 id，worker 进程内循环抽取（页面离开不中断）。
-  // 旧语义（前端循环逐批 POST，runExtraction 同步返回）自本版起废弃。
   app.post('/references/:id/extract', async (c) => {
     const referenceId = parseId(c.req.param('id'));
     if (!getReference(db, referenceId)) throw new HttpError(404, `参考书 ${c.req.param('id')} 不存在`);
-    // 同书并发守卫：活跃任务（running/stopping）唯一由部分唯一索引硬保证，
-    // 此处预检给友好 409；并发窗口的约束违反由 createTask 抛错兜底
+    // 同书并发守卫：预检给友好 409。预检与 INSERT 之间必须无 await（TOCTOU）——部分唯一索引
+    // 作库级硬保证,并发窗口漏网的约束违反由下方 catch 映射 409
     if (getActiveExtractTask(db, referenceId)) throw new HttpError(409, '该参考书正在抽取中，请勿重复发起');
-    await readJson(c).catch(() => ({})); // 兼容旧前端可能携带的 body（已废弃不解析）
-    const runId = startExtractTask(db, llm, referenceId);
+    let runId: number;
+    try {
+      runId = startExtractTask(db, llm, referenceId);
+    } catch {
+      throw new HttpError(409, '该参考书正在抽取中，请勿重复发起');
+    }
     return c.json({ runId }, 202);
   });
 

@@ -67,11 +67,14 @@ async function load() {
     loading.value = false;
     return;
   }
+  stopRunPolling(); // 切书即停旧任务的终态跟踪,避免 timer 以新 id 轮询旧书任务
   loading.value = true;
   loadError.value = null;
   try {
     await loadQueue();
     syncPolling();
+    // 他处发起的抽取(切页返回/另一标签):任务在跑即恢复终态跟踪,收尾显示汇总
+    if (reference.value?.extracting) void pollExtractRun();
   } catch (cause) {
     loadError.value = errorMessage(cause);
   } finally {
@@ -94,7 +97,8 @@ async function extractAll() {
   }
 }
 
-/** 拆书任务状态轮询（发起页驱动；他处发起的进度由 #119 列表轮询的 extracting 字段跟上） */
+/** 拆书任务状态轮询（发起页驱动；他处发起的进度由 #119 列表轮询的 extracting 字段跟上）。
+ * 单次 GET 失败不断链：继续排下一次轮询直到终态或组件卸载 */
 let runPollTimer: number | null = null;
 
 function stopRunPolling() {
@@ -113,20 +117,25 @@ function summaryText(summary: ExtractTaskSummary): string {
 }
 
 async function pollExtractRun() {
-  stopRunPolling();
   try {
     const res = await api.get<ExtractRunResponse>(`/api/references/${referenceId.value}/extract-run`);
     if (res.run && (res.run.status === 'running' || res.run.status === 'stopping')) {
-      runPollTimer = setInterval(() => void pollExtractRun(), 2000);
+      rescheduleRunPolling();
       return;
     }
     if (res.run?.summary) extractMessage.value = summaryText(res.run.summary);
     await reloadQueue();
-  } catch (cause) {
-    actionError.value = errorMessage(cause);
-  } finally {
     extracting.value = false;
+    stopRunPolling();
+  } catch {
+    // 轮询失败静默：继续排下一次,网络恢复自动接上（组件卸载才停）
+    rescheduleRunPolling();
   }
+}
+
+function rescheduleRunPolling() {
+  stopRunPolling();
+  runPollTimer = setInterval(() => void pollExtractRun(), 2000);
 }
 
 /** 停止拆书任务：running → stopping，worker 在批界优雅停（#124） */

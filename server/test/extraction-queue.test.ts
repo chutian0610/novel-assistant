@@ -174,6 +174,23 @@ it('进程重启清理：遗留 running 标 interrupted，重新发起即续跑�
   expect((await extractQueue(env.request, reference.id, 'pending')).total).toBeGreaterThan(0);
 });
 
+it('并发双发起恰一个成功：预检同步原子,后到者 409（#124）', async () => {
+  const llm = new GatedLLM();
+  const env = createTestApp(llm);
+  await configureRoute(env.request, 'extract');
+  const reference = await seedReference(env.request, [{ title: '第一章 甲', content: '甲章正文。' }]);
+  env.llm.script.respondSequence = { extract: [extractResult(CHAPTER_1_ITEMS)] };
+  // GatedLLM 保持首个任务 running(无 LLM 的任务收尾过快,窗口不存在);预检+INSERT 同步原子,
+  // 后到请求的预检必然看到活跃任务 → 恰一个 202 一个 409
+  const [a, b] = await Promise.all([
+    env.request.post(`/api/references/${reference.id}/extract`, {}),
+    env.request.post(`/api/references/${reference.id}/extract`, {}),
+  ]);
+  expect([a.status, b.status].sort()).toEqual([202, 409]);
+  llm.open();
+  await waitExtractRunSettled(env.request, reference.id);
+});
+
 it('无进行中任务时停止返回 409（#124）', async () => {
   const env = createTestApp();
   const reference = await seedReference(env.request, [{ title: '第一章 甲', content: '甲章正文。' }]);
