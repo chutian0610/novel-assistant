@@ -75,18 +75,20 @@ export function parseEpub(buffer: Buffer): { title?: string; text: string } {
   if (!opfPath || !(opfPath in entries)) throw new Error('无法解析 epub：container.xml 缺少 rootfile');
 
   const opfXml = readText(entries, opfPath);
-  const title = /<dc:title[^>]*>([^<]+)<\/dc:title>/.exec(opfXml)?.[1]?.trim();
+  // dc:title 兼容命名空间前缀（so-novel 等 EPUB4J 产出用 <opf:package>/<opf:item> 形态，#114）；无前缀 <title> 同样兼容
+  const title = /<(?:[\w.-]+:)?title[^>]*>([^<]+)<\/(?:[\w.-]+:)?title>/.exec(opfXml)?.[1]?.trim();
   const baseDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1) : '';
 
-  // manifest id → href（只取 HTML 文档，属性顺序无关），按 spine 顺序拼接
+  // manifest id → href（只取 HTML 文档，属性顺序无关），按 spine 顺序拼接。
+  // 标签名兼容可选命名空间前缀（<opf:item> 等，#114）
   const hrefs = new Map<string, string>();
-  for (const [tag] of opfXml.matchAll(/<item\s+([^>]*?)\/?>/g)) {
+  for (const [tag] of opfXml.matchAll(/<(?:[\w.-]+:)?item\s+([^>]*?)\/?>/g)) {
     const id = /\bid="([^"]+)"/.exec(tag)?.[1];
     const href = /\bhref="([^"]+)"/.exec(tag)?.[1];
     const mediaType = /\bmedia-type="([^"]+)"/.exec(tag)?.[1];
     if (id && href && mediaType && /xhtml|html/.test(mediaType)) hrefs.set(id, href);
   }
-  const spineIds = [...opfXml.matchAll(/<itemref\s+[^>]*idref="([^"]+)"/g)].map((m) => m[1]!);
+  const spineIds = [...opfXml.matchAll(/<(?:[\w.-]+:)?itemref\s+[^>]*idref="([^"]+)"/g)].map((m) => m[1]!);
   const parts: string[] = [];
   for (const id of spineIds) {
     const href = hrefs.get(id);
