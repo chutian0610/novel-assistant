@@ -54,3 +54,32 @@ export function seedSuspension(bookId: number, idx: number, count: number): void
     db.close();
   }
 }
+
+/** 直库把一章标为已抽取（#118 轮询 e2e：LLM 未配置走不了真实抽取，模拟另一标签拆完落库效果）。
+ *  给 itemTitle 时顺带插一条该章的 pending 确认队列条目。列名对照 docs/db-schema.md */
+export function seedExtractedChapter(referenceId: number, chapterIdx: number, itemTitle?: string): void {
+  const db = openDatabase(E2E_DB_PATH);
+  try {
+    const chapter = db
+      .prepare('SELECT id FROM reference_chapters WHERE reference_id = ? AND idx = ?')
+      .get(referenceId, chapterIdx) as { id: number };
+    db.prepare("UPDATE reference_chapters SET extract_status = 'done' WHERE id = ?").run(chapter.id);
+    if (itemTitle !== undefined) {
+      db.prepare(
+        "INSERT INTO extraction_items (reference_id, chapter_id, type, title, content) VALUES (?, ?, 'setting', ?, '测试内容')"
+      ).run(referenceId, chapter.id, itemTitle);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+/** 直库把全书章节标为已抽取（#118）：驱动轮询收尾停轮路径 */
+export function markAllChaptersDone(referenceId: number): void {
+  const db = openDatabase(E2E_DB_PATH);
+  try {
+    db.prepare("UPDATE reference_chapters SET extract_status = 'done' WHERE reference_id = ?").run(referenceId);
+  } finally {
+    db.close();
+  }
+}

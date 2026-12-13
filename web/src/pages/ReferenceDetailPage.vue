@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
-import type { ExtractionItem, ExtractionListResponse, ExtractRunResult, ReferenceDetail } from '../types';
+import type { ExtractionItem, ExtractionListResponse, ExtractRunResult, ReferenceDetail, ReferenceListResponse } from '../types';
 import ExtractionCard from '../components/ExtractionCard.vue';
 
 const route = useRoute();
@@ -45,15 +45,17 @@ function formatChars(chars: number): string {
   return `${Math.max(1, Math.round(chars / 1000))} 千`;
 }
 
-/** 加载参考书 + 全部状态的抽取队列（pending 与已处理分开存放） */
+/** 加载参考书 + 全部状态的抽取队列（pending 与已处理分开存放）。
+ * 四请求全并行、全成功才落状态：任一失败页面保持旧值，轮询计数比对仍判「有变化」下个 tick 自动重试 */
 async function loadQueue() {
   const id = referenceId.value;
-  reference.value = await api.get<ReferenceDetail>(`/api/references/${id}`);
-  const [pending, accepted, rejected] = await Promise.all([
+  const [referenceRes, pending, accepted, rejected] = await Promise.all([
+    api.get<ReferenceDetail>(`/api/references/${id}`),
     api.get<ExtractionListResponse>(`/api/references/${id}/extractions?status=pending`),
     api.get<ExtractionListResponse>(`/api/references/${id}/extractions?status=accepted`),
     api.get<ExtractionListResponse>(`/api/references/${id}/extractions?status=rejected`),
   ]);
+  reference.value = referenceRes;
   pendingItems.value = pending.items;
   archivedItems.value = [...accepted.items, ...rejected.items];
 }
@@ -69,6 +71,7 @@ async function load() {
   loadError.value = null;
   try {
     await loadQueue();
+    syncPolling();
   } catch (cause) {
     loadError.value = errorMessage(cause);
   } finally {
@@ -114,6 +117,50 @@ async function reloadQueue() {
   } catch (cause) {
     actionError.value = errorMessage(cause);
   }
+  syncPolling();
+}
+
+// ---------- 他处变更轮询（#118） ----------
+
+/** 拆书是前端循环驱动的长任务，另一标签页/入口触发时本页不会感知；轮询探测对齐进度与确认队列。
+ * 探测走轻量列表接口（无章节全文），计数有变才重拉详情+队列。 */
+let pollTimer: number | null = null;
+
+function stopPolling() {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+/** 拆书未完（extractedCount < chapterCount）才轮询；拆完即终态（章节不可追加），收尾停轮避免空转。
+ * 失败章暂停也维持轮询：那是待重试态而非完成，任一标签重试时本页仍能自动跟上 */
+function syncPolling() {
+  const extractingOngoing = reference.value !== null && reference.value.extractedCount < reference.value.chapterCount;
+  if (extractingOngoing && pollTimer === null) {
+    pollTimer = setInterval(() => void pollTick(), 3000);
+  } else if (!extractingOngoing) {
+    stopPolling();
+  }
+}
+
+async function pollTick() {
+  if (document.hidden) return; // 页面不可见跳过请求，间隔照走；切回后的下个 tick 自动对齐
+  if (extracting.value || skeletonBusy.value || loading.value) return; // 本页自有操作自带刷新，不并发探测
+  try {
+    const res = await api.get<ReferenceListResponse>('/api/references');
+    const latest = res.items.find((book) => book.id === referenceId.value);
+    if (!latest) {
+      stopPolling(); // 书被删：停轮询避免空转
+      return;
+    }
+    const current = reference.value;
+    if (current && latest.extractedCount === current.extractedCount && latest.pendingItemCount === current.pendingItemCount) return;
+    await loadQueue();
+    syncPolling();
+  } catch {
+    // 轮询失败静默：下个间隔重试
+  }
 }
 
 /** 全书骨骼提取：全书章节标题 + 开头片段 → 结构完整的骨骼条目进确认队列 */
@@ -153,6 +200,7 @@ async function adaptSkeleton(item: ExtractionItem) {
 
 watch(referenceId, load);
 onMounted(load);
+onUnmounted(stopPolling);
 </script>
 
 <template>
