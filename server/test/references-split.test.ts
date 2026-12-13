@@ -146,6 +146,55 @@ it('epub opf 无前缀 <title> 同样解析书名（#114 行为锁定）', async
   expect(res.body.title).toBe('无前缀书名');
 });
 
+it('epub 章节头为数字+短标题（内置正则不识别）仍按 spine 每文档成章（#126）', async () => {
+  const { request } = createTestApp();
+  // 《折腰》形态：章节头「1 蛮蛮」不匹配「第X章」正则，旧实现拍平后全书落进单章
+  const epub = buildEpub([
+    { title: '1 蛮蛮', content: '蜀地山雨欲来，窗户被狂风忽地拍开。' },
+    { title: '2 前梦', content: '梦里回到了旧宅。' },
+    { title: '3 比彘', content: '小女阿彘蹲在廊下逗猫。' },
+  ]);
+  const res = await request.postRaw('/api/references?format=epub', epub, 'application/epub+zip');
+  expect(res.status).toBe(201);
+  expect(res.body.chapterCount).toBe(3);
+  expect(res.body.chapters.map((c) => c.title)).toEqual(['1 蛮蛮', '2 前梦', '3 比彘']);
+});
+
+it('epub 章名回退链：空文档（封面）跳过，无 heading 用 head <title>，均无则「第 N 章」（#126）', async () => {
+  const { request } = createTestApp();
+  const files: Record<string, Uint8Array> = {
+    'META-INF/container.xml': strToU8(
+      `<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>`
+    ),
+    'content.opf': strToU8(
+      `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata><title>回退链书名</title></metadata><manifest><item id="c0" href="c0.xhtml" media-type="application/xhtml+xml"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c0"/><itemref idref="c1"/><itemref idref="c2"/></spine></package>`
+    ),
+    // c0：空 body（封面占位）→ 无文本，不成章
+    'c0.xhtml': strToU8(`<html><head><title>回退链书名</title></head><body><img src="cover.png"/></body></html>`),
+    // c1：无 heading → head <title> 即章名
+    'c1.xhtml': strToU8(`<html><head><title>版权信息</title></head><body><p>版权所有，请勿转载。</p></body></html>`),
+    // c2：无 heading 无 title → 回退「第 N 章」（N 为已收章数序）
+    'c2.xhtml': strToU8(`<html><body><p>正文没有标题行。</p></body></html>`),
+  };
+  const res = await request.postRaw('/api/references?format=epub', Buffer.from(zipSync(files)), 'application/epub+zip');
+  expect(res.status).toBe(201);
+  expect(res.body.chapterCount).toBe(2);
+  expect(res.body.chapters.map((c) => c.title)).toEqual(['版权信息', '第 2 章']);
+  expect(res.body.chapters[0]!.content).toContain('版权所有');
+});
+
+it('epub 上传不支持自定义正则，带 titlePattern 返回 400（#126）', async () => {
+  const { request } = createTestApp();
+  const epub = buildEpub([{ title: '第一章 拜师', content: '他在演武场站了一夜。' }]);
+  const res = await request.postRaw(
+    '/api/references?format=epub&titlePattern=' + encodeURIComponent('^第.+章$'),
+    epub,
+    'application/epub+zip'
+  );
+  expect(res.status).toBe(400);
+  expect((res.body as { error?: string }).error ?? '').toContain('spine');
+});
+
 it('上传校验：未知 format / 空 txt / 分不出章节 / 文件超限分别报错', async () => {
   const { request } = createTestApp();
   expect((await request.postRaw('/api/references?format=pdf', 'x', 'application/pdf')).status).toBe(400);
@@ -305,26 +354,6 @@ it('txt 上传带自定义正则：按新规则分章落库，非法正则 400',
     'text/plain; charset=utf-8'
   );
   expect(invalid.status).toBe(400);
-});
-
-it('epub 上传带自定义正则：同一规则作用于 spine 拼接文本', async () => {
-  const { request } = createTestApp();
-  const epub = buildEpub([
-    { title: '【第一章】', content: '甲。' },
-    { title: '【第二章】', content: '乙。' },
-  ]);
-  // 默认规则不认【】形态 → 整本「全文」；换自定义正则后按章拆开
-  const whole = await request.postRaw('/api/references?format=epub', epub, 'application/epub+zip');
-  expect(whole.status).toBe(201);
-  expect(whole.body.chapters.map((c) => c.title)).toEqual(['全文']);
-
-  const custom = await request.postRaw(
-    '/api/references?format=epub&titlePattern=' + encodeURIComponent('^【.+】$'),
-    epub,
-    'application/epub+zip'
-  );
-  expect(custom.status).toBe(201);
-  expect(custom.body.chapters.map((c) => c.title)).toEqual(['【第一章】', '【第二章】']);
 });
 
 it('preview 边界：全标题行无正文与上传同口径 400；文件超限 413', async () => {
