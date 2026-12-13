@@ -66,8 +66,11 @@ test('卷纲 AI 生成：无骨骼引用时开关隐藏，无 LLM 生成可见�
     // 书内无 skeleton 素材引用 → 参照开关不显示
     await expect(page.getByText('参照拆书骨骼')).toHaveCount(0);
 
-    // e2e 环境无 outline 路由 → 弹窗内错误可见
+    // 两段式（#143）：弹窗先见输入段与生成按钮，挂载不自动请求
     await page.getByRole('button', { name: 'AI 生成卷纲' }).click();
+    await expect(page.locator('.modal-panel').getByRole('button', { name: '生成方案' })).toBeVisible();
+    // e2e 环境无 outline 路由 → 点生成后弹窗内错误可见（回输入段）
+    await page.locator('.modal-panel').getByRole('button', { name: '生成方案' }).click();
     await expect(page.locator('.modal-panel').getByText(/尚未配置可用的模型路由/)).toBeVisible({ timeout: 8_000 });
   } finally {
     await ctx.delete(`/api/books/${book.id}`);
