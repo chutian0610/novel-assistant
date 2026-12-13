@@ -320,7 +320,7 @@ export interface ReferenceListResponse {
   total: number;
 }
 
-/** 分章预览（#116）：mode=whole 表示无标记命中、整本将归入「全文」 */
+/** 分章预览（#116）：mode=whole 表示无标记命中、整本将归入「全文」。与 server preview 响应同构（镜像副本，改形状须两侧同步） */
 export interface SplitPreviewChapter {
   title: string;
   chars: number;

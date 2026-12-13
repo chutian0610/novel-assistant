@@ -10,6 +10,12 @@ export interface ParsedChapter {
   content: string;
 }
 
+export interface SplitResult {
+  chapters: ParsedChapter[];
+  /** 无任何标题命中、整本兜底为单章「全文」（preview 据此判定 whole 模式，避免跨文件比对标题字面量） */
+  wholeBook: boolean;
+}
+
 /** 自定义分章正则执行超时（疑似灾难性回溯）→ API 层映射 400 */
 export class SplitTimeoutError extends Error {}
 
@@ -70,7 +76,7 @@ export function matchTitleLines(raw: string, pattern: string, timeoutMs = splitT
 }
 
 /** 由命中行号集合构建章节：标题行开启新章，首个标记前的内容归入「开篇」，无任何标记时整本归入「全文」 */
-function buildChapters(lines: string[], matched: Set<number>): ParsedChapter[] {
+function buildChapters(lines: string[], matched: Set<number>): SplitResult {
   const chapters: ParsedChapter[] = [];
   let current: ParsedChapter | null = null;
   const flush = () => {
@@ -91,17 +97,17 @@ function buildChapters(lines: string[], matched: Set<number>): ParsedChapter[] {
   }
   flush();
 
-  if (chapters.length === 0) return [];
+  if (chapters.length === 0) return { chapters: [], wholeBook: false };
   // 无任何章节标记：整本归入单章「全文」
   if (chapters.length === 1 && chapters[0]!.title === '') {
-    return [{ title: '全文', content: chapters[0]!.content }];
+    return { chapters: [{ title: '全文', content: chapters[0]!.content }], wholeBook: true };
   }
   // 首个标记前的散落内容（无标题）归入「开篇」
   const head = chapters[0]!;
   if (head.title === '') {
-    return [{ title: '开篇', content: head.content }, ...chapters.slice(1)];
+    return { chapters: [{ title: '开篇', content: head.content }, ...chapters.slice(1)], wholeBook: false };
   }
-  return chapters;
+  return { chapters, wholeBook: false };
 }
 
 function splitLines(raw: string): string[] {
@@ -109,7 +115,7 @@ function splitLines(raw: string): string[] {
 }
 
 /** 纯文本分章（内置默认规则；自定义正则走 matchTitleLines + splitTxtChaptersFromMatched 异步路径） */
-export function splitTxtChapters(raw: string): ParsedChapter[] {
+export function splitTxtChapters(raw: string): SplitResult {
   const lines = splitLines(raw);
   const matched = new Set<number>();
   for (const [index, line] of lines.entries()) {
@@ -119,7 +125,7 @@ export function splitTxtChapters(raw: string): ParsedChapter[] {
 }
 
 /** 自定义正则：worker 回传命中行号后直接构建章节（主线程不二次正则扫描） */
-export function splitTxtChaptersFromMatched(raw: string, matched: Set<number>): ParsedChapter[] {
+export function splitTxtChaptersFromMatched(raw: string, matched: Set<number>): SplitResult {
   return buildChapters(splitLines(raw), matched);
 }
 

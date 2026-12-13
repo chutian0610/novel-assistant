@@ -106,6 +106,11 @@ async function upload() {
   const params = new URLSearchParams({ format: uploadFormat });
   if (title !== '') params.set('title', title);
   if (uploadFormat === 'txt') {
+    // 统一守卫口径：任何规则下都必须先预览（与按钮 disabled 一致），防止口径漂移产生不可达分支
+    if (!preview.value) {
+      uploadError.value = '请先预览分章结果，确认后再上传';
+      return;
+    }
     if (splitMode.value === 'custom') {
       const pattern = titlePattern.value.trim();
       if (pattern === '') {
@@ -113,9 +118,6 @@ async function upload() {
         return;
       }
       params.set('titlePattern', pattern);
-    } else if (!preview.value) {
-      uploadError.value = '请先预览分章结果，确认后再上传';
-      return;
     }
   }
   uploading.value = true;
