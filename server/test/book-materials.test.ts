@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createTestApp, seedBook, seedBookMaterial, seedMaterial, type TestBookMaterialItem } from './helpers';
+import { configureRoute, createTestApp, seedBook, seedBookMaterial, seedMaterial, type TestBookMaterialItem } from './helpers';
 
 it('四类素材均可引用进书，初始书内视图等于全局原值', async () => {
   const env = createTestApp();
@@ -173,4 +173,65 @@ it('删除全局素材后引用级联消失，书与其他引用不受影响', a
   expect(list.total).toBe(1);
   expect(list.items[0]!.material.title).toBe('保留桥段');
   expect(((await env.request.get('/api/books')).body as { items: { materialCount: number }[] }).items[0]!.materialCount).toBe(1);
+});
+
+// ---------- AI 推荐书级素材引用（#137） ----------
+
+const CONTRACT = { genre: '东方玄幻', tone: '热血爽文', promise: '宗门修行的少年逐步踏上巅峰' };
+
+it('素材推荐：BM25 路（无 embed 路由降级）召回契约相关素材，排除已引用', async () => {
+  const env = createTestApp();
+  const book = await seedBook(env.request, CONTRACT);
+  // 相关 / 无关 / 将被引用的相关素材
+  const hit = await seedMaterial(env.request, { type: 'setting', title: '宗门试炼', content: '宗门大比是少年登顶的第一关' });
+  const miss = await seedMaterial(env.request, { type: 'style', title: '都市夜景', content: '霓虹灯下的城市节奏' });
+  const referenced = await seedMaterial(env.request, { type: 'setting', title: '宗门戒律', content: '宗门戒律森严，少年曾触犯' });
+  await env.request.post(`/api/books/${book.id}/materials`, { materialId: referenced.id });
+
+  const res = await env.request.get(`/api/books/${book.id}/material-recommendations`);
+  expect(res.status).toBe(200);
+  expect(res.body.vectorPathUsed).toBe(false); // 未配置 embed 路由 → 降级纯 BM25
+  const ids = res.body.recommendations.map((r: { materialId: number }) => r.materialId);
+  expect(ids).toContain(hit.id);
+  expect(ids).not.toContain(referenced.id); // 已引用不出现
+  // 召回是 OR 语义、弱相关素材合法入榜（与装填检索同设计）；BM25 具体名次属实现细节不在此断言
+  void miss;
+});
+
+it('素材推荐：embed 路由可用时向量路参与（vectorPathUsed=true）且 limit 生效', async () => {
+  const env = createTestApp();
+  await configureRoute(env.request, 'embed');
+  const book = await seedBook(env.request, CONTRACT);
+  // 配好路由后建素材 → 自动生成向量（FakeLLM 伪向量按字符 2-gram，字面相近即相近）
+  const a = await seedMaterial(env.request, { type: 'setting', title: '宗门试炼', content: '宗门修行的少年逐步踏上巅峰之路' });
+  const b = await seedMaterial(env.request, { type: 'trope', title: '灵田争夺', content: '宗门修行资源引发纷争' });
+  const c = await seedMaterial(env.request, { type: 'style', title: '雪夜行军', content: '风雪掠过旷野' });
+
+  const res = await env.request.get(`/api/books/${book.id}/material-recommendations?limit=2`);
+  expect(res.status).toBe(200);
+  expect(res.body.vectorPathUsed).toBe(true);
+  const ids = res.body.recommendations.map((r: { materialId: number }) => r.materialId);
+  expect(ids.length).toBe(2);
+  // 与契约字面 2-gram 重合最多的素材应排首位（伪向量按字符 2-gram，弱相似条目合法入榜，由 limit 截断）
+  expect(ids[0]).toBe(a.id);
+  void b;
+});
+
+it('批量采纳：新增/已引用跳过/缺失计数；未知书 404', async () => {
+  const env = createTestApp();
+  const book = await seedBook(env.request, CONTRACT);
+  const a = await seedMaterial(env.request, { type: 'setting', title: '宗门试炼', content: '宗门大比' });
+  const b = await seedMaterial(env.request, { type: 'setting', title: '宗门戒律', content: '戒律森严' });
+  await env.request.post(`/api/books/${book.id}/materials`, { materialId: b.id });
+
+  const res = await env.request.post(`/api/books/${book.id}/materials/batch`, {
+    materialIds: [a.id, b.id, 99999],
+  });
+  expect(res.status).toBe(200);
+  expect(res.body).toEqual({ added: [a.id], skippedExisting: [b.id], missing: [99999] });
+  // 重复 id 去重
+  const dedup = await env.request.post(`/api/books/${book.id}/materials/batch`, { materialIds: [a.id, a.id] });
+  expect(dedup.body).toEqual({ added: [], skippedExisting: [a.id], missing: [] });
+  expect((await env.request.post(`/api/books/999/materials/batch`, { materialIds: [a.id] })).status).toBe(404);
+  expect((await env.request.post(`/api/books/${book.id}/materials/batch`, { materialIds: [] })).status).toBe(400);
 });

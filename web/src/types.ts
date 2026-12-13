@@ -125,6 +125,31 @@ export interface ContractDraftResponse {
   model: string;
 }
 
+/** 素材推荐条目（issue #137）——与 server/src/books/material-recommend.ts MaterialRecommendation 为镜像副本，增删字段须两处同步 */
+export interface MaterialRecommendation {
+  materialId: number;
+  type: MaterialType;
+  typeLabel: string;
+  title: string;
+  content: string;
+  source: { book: string; chapter: string };
+  rank: number;
+}
+
+/** 素材推荐响应（#137）——与 server/src/books/material-recommend.ts MaterialRecommendResult 为镜像副本 */
+export interface MaterialRecommendResponse {
+  recommendations: MaterialRecommendation[];
+  /** false = embed 未配置/失败，降级纯 BM25 */
+  vectorPathUsed: boolean;
+}
+
+/** 批量采纳书级素材引用响应（#137）——与 server/src/api/books.ts 批量路由响应为镜像副本 */
+export interface BatchReferenceResponse {
+  added: number[];
+  skippedExisting: number[];
+  missing: number[];
+}
+
 export interface Book {
   id: number;
   title: string;

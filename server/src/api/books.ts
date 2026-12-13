@@ -22,6 +22,7 @@ import { resolveRoute } from '../llm/resolver';
 import { RouteNotConfiguredError } from '../llm/routed';
 import type { LLMProvider } from '../llm/types';
 import { ContractDraftError, draftBookContract } from '../books/contract-draft';
+import { recommendMaterials } from '../books/material-recommend';
 import { HttpError } from './errors';
 import { parseMaterialFieldPatch } from './material-patch';
 import { parseBody, parseId, parseQueryInt, readJson } from './validate';
@@ -129,6 +130,35 @@ export function booksRoutes(deps: { db: DB; llm: LLMProvider }) {
   app.get('/books/:id/materials', (c) => {
     requireBook(db, parseId(c.req.param('id')), c.req.param('id'));
     return c.json(listBookMaterials(db, parseId(c.req.param('id'))));
+  });
+
+  // 书级素材引用 AI 推荐（issue #137）：纯检索（BM25+向量 RRF，embed 不可用降级纯 BM25），不烧 chat
+  app.get('/books/:id/material-recommendations', async (c) => {
+    const book = requireBook(db, parseId(c.req.param('id')), c.req.param('id'));
+    const limit = parseQueryInt(c.req.query('limit'), 'limit', 1, 50, 24);
+    return c.json(await recommendMaterials(db, llm, book, limit));
+  });
+
+  // 批量采纳推荐（issue #137）：逐条幂等——已引用跳过、素材缺失计数，不因单条失败整批报错
+  app.post('/books/:id/materials/batch', async (c) => {
+    const bookId = parseId(c.req.param('id'));
+    requireBook(db, bookId, c.req.param('id'));
+    const { materialIds } = parseBody(
+      z.object({ materialIds: z.array(z.number().int().positive()).min(1, '至少选择一个素材').max(50, '单批最多 50 条') }).strict(),
+      await readJson(c)
+    );
+    const added: number[] = [];
+    const skippedExisting: number[] = [];
+    const missing: number[] = [];
+    for (const materialId of [...new Set(materialIds)]) {
+      if (!getMaterial(db, materialId)) {
+        missing.push(materialId);
+        continue;
+      }
+      if (insertBookMaterial(db, bookId, materialId)) added.push(materialId);
+      else skippedExisting.push(materialId);
+    }
+    return c.json({ added, skippedExisting, missing });
   });
 
   app.post('/books/:id/materials', async (c) => {

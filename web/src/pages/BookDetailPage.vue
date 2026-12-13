@@ -6,6 +6,7 @@ import BookNav from '../components/BookNav.vue';
 import type { Book, BookMaterialItem, BookMaterialListResponse, ChapterOutline, OutlineTree, Volume } from '../types';
 import BookEditor from '../components/BookEditor.vue';
 import MaterialPicker from '../components/MaterialPicker.vue';
+import MaterialRecommendPicker from '../components/MaterialRecommendPicker.vue';
 import OverrideEditor from '../components/OverrideEditor.vue';
 import BookMaterialCard from '../components/BookMaterialCard.vue';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
@@ -25,6 +26,7 @@ const actionError = ref<string | null>(null);
 
 const editorVisible = ref(false);
 const pickerVisible = ref(false);
+const recommendVisible = ref(false);
 const overriding = ref<BookMaterialItem | null>(null);
 
 // 全书/分卷导出（T14）：格式 + 范围（全书或指定卷）
@@ -163,7 +165,17 @@ onMounted(load);
       <section class="panel">
         <div class="panel-head">
           <h2>书内素材（{{ items.length }}）</h2>
-          <button class="btn btn-primary" type="button" @click="pickerVisible = true">从素材库引用</button>
+          <div class="material-actions">
+            <button class="btn btn-primary" type="button" @click="pickerVisible = true">从素材库引用</button>
+            <button
+              class="btn"
+              type="button"
+              title="按书契约从素材库语义检索相关素材，勾选批量引用"
+              @click="recommendVisible = true"
+            >
+              AI 推荐素材
+            </button>
+          </div>
         </div>
         <p v-if="actionError" class="error-text">{{ actionError }}</p>
         <div v-if="items.length === 0" class="empty muted">
@@ -187,6 +199,12 @@ onMounted(load);
       :excluded-ids="items.map((item) => item.materialId)"
       @add="addMaterial($event.id)"
       @close="pickerVisible = false"
+    />
+    <MaterialRecommendPicker
+      v-if="recommendVisible"
+      :book-id="bookId"
+      @adopted="recommendVisible = false; load()"
+      @close="recommendVisible = false"
     />
     <OverrideEditor
       v-if="overriding"

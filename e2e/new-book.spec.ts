@@ -50,3 +50,33 @@ test('新建书表单：AI 起草契约入口存在，无 LLM 时点击可见错
   await ctx.delete(`/api/books/${found.id}`);
   await ctx.dispose();
 });
+
+test('书详情 AI 推荐素材：推荐清单 → 勾选采纳 → 出现在书内素材（#137）', async ({ page }) => {
+  const ctx = await api();
+  const book = await (await ctx.post('/api/books', {
+    data: { title: 'e2e推荐书', genre: '东方玄幻', tone: '热血爽文', promise: '宗门修行的少年踏上巅峰' },
+  })).json();
+  // 全局库里建一条契约字面相关的素材（e2e 无 embed 路由 → BM25 路召回）
+  const material = await (await ctx.post('/api/materials', {
+    data: { type: 'setting', title: '宗门试炼', content: '宗门大比是少年登顶的第一关', payload: { category: '势力' }, tags: [] },
+  })).json();
+
+  try {
+    await page.goto(`/#/books/${book.id}`);
+    await expect(page.getByRole('heading', { name: /书内素材/ })).toBeVisible();
+    await page.getByRole('button', { name: 'AI 推荐素材' }).click();
+    // 推荐清单出现契约相关素材
+    const dialog = page.locator('.modal-panel', { hasText: 'AI 推荐素材' });
+    await expect(dialog.getByText('宗门试炼')).toBeVisible({ timeout: 8_000 });
+    // 勾选采纳
+    await dialog.getByRole('checkbox').first().check();
+    await dialog.getByRole('button', { name: /采纳（1）/ }).click();
+    // 弹窗关闭，书内素材出现该条
+    await expect(page.getByRole('heading', { name: /书内素材（1）/ })).toBeVisible();
+    await expect(page.getByText('宗门试炼')).toBeVisible();
+  } finally {
+    await ctx.delete(`/api/books/${book.id}`);
+    await ctx.delete(`/api/materials/${material.id}`);
+    await ctx.dispose();
+  }
+});
