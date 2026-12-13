@@ -13,6 +13,8 @@ export interface ReferenceRecord {
   /** 已完成 LLM 抽取的章节数（分章落盘后逐章抽取，可断点续跑） */
   extractedCount: number;
   pendingItemCount: number;
+  /** 是否有该书的 extract 请求正在处理（内存态，重启即清——循环随浏览器断，语义正确） */
+  extracting: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -109,6 +111,38 @@ const REFERENCE_SELECT = `
     (SELECT COUNT(*) FROM reference_chapters c WHERE c.reference_id = b.id AND c.extract_status = 'done') AS extracted_count,
     (SELECT COUNT(*) FROM extraction_items e WHERE e.reference_id = b.id AND e.status = 'pending') AS pending_item_count
   FROM reference_books b`;
+
+// ---------- 拆书运行状态（#120，内存态不落库） ----------
+
+/** 正在处理 extract 请求的参考书。拆书循环由浏览器前端驱动，服务端只标记「有请求在处理」；
+ * 重启即清空——标签页/进程断则循环死，确实不在抽；断点续跑信息已由章节 extract_status 隐含 */
+const extractingRuns = new Set<number>();
+
+export function markExtracting(referenceId: number): void {
+  extractingRuns.add(referenceId);
+}
+
+export function clearExtracting(referenceId: number): void {
+  extractingRuns.delete(referenceId);
+}
+
+export function isExtracting(referenceId: number): boolean {
+  return extractingRuns.has(referenceId);
+}
+
+function toReferenceRecord(row: ReferenceRow): ReferenceRecord {
+  return {
+    id: row.id,
+    title: row.title,
+    format: row.format as ReferenceFormat,
+    chapterCount: row.chapter_count,
+    extractedCount: row.extracted_count,
+    pendingItemCount: row.pending_item_count,
+    extracting: extractingRuns.has(row.id),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
 
 export function createReference(db: DB, title: string, format: ReferenceFormat, chapters: { title: string; content: string }[]): ReferenceDetail {
   const run = db.transaction(() => {
@@ -288,19 +322,6 @@ export function archiveExtractionItem(
 }
 
 // ---------- 内部 ----------
-
-function toReferenceRecord(row: ReferenceRow): ReferenceRecord {
-  return {
-    id: row.id,
-    title: row.title,
-    format: row.format as ReferenceFormat,
-    chapterCount: row.chapter_count,
-    extractedCount: row.extracted_count,
-    pendingItemCount: row.pending_item_count,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
-}
 
 function parsePayload(raw: string): MaterialPayload {
   try {

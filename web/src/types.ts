@@ -307,6 +307,8 @@ export interface ReferenceBook {
   chapterCount: number;
   extractedCount: number;
   pendingItemCount: number;
+  /** 有 extract 请求正在处理（服务端内存态，重启即清）。与 server toReferenceRecord 同构，改形状须两侧同步 */
+  extracting: boolean;
   createdAt: string;
   updatedAt: string;
 }

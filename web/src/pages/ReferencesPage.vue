@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import { api, errorMessage } from '../api';
 import type { ReferenceBook, ReferenceListResponse, SplitPreviewResponse } from '../types';
@@ -40,10 +40,58 @@ async function load() {
     const res = await api.get<ReferenceListResponse>('/api/references');
     books.value = res.items;
     total.value = res.total;
+    syncPolling();
   } catch (cause) {
     loadError.value = errorMessage(cause);
   } finally {
     loading.value = false;
+  }
+}
+
+// ---------- 他处变更轮询（#120）：拆书循环在浏览器前端驱动，另一标签页的抽取/删除本页无感知 ----------
+
+let pollTimer: number | null = null;
+
+function stopPolling() {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+/** 任一书在抽（extracting）或未拆完（extractedCount < chapterCount）时维持轮询；全部终态即停 */
+function syncPolling() {
+  const active = books.value.some((book) => book.extracting || book.extractedCount < book.chapterCount);
+  if (active && pollTimer === null) {
+    pollTimer = setInterval(() => void pollTick(), 3000);
+  } else if (!active) {
+    stopPolling();
+  }
+}
+
+async function pollTick() {
+  if (document.hidden) return; // 页面不可见跳过请求，间隔照走；切回后的下个 tick 自动对齐
+  try {
+    const res = await api.get<ReferenceListResponse>('/api/references');
+    // 浅比对：长度或任一书的状态字段有变才落，避免无谓重渲染
+    const changed =
+      res.items.length !== books.value.length ||
+      res.items.some((book, index) => {
+        const current = books.value[index];
+        return (
+          current === undefined ||
+          current.id !== book.id ||
+          current.extracting !== book.extracting ||
+          current.extractedCount !== book.extractedCount ||
+          current.pendingItemCount !== book.pendingItemCount
+        );
+      });
+    if (!changed) return;
+    books.value = res.items;
+    total.value = res.total;
+    syncPolling();
+  } catch {
+    // 轮询失败静默：下个间隔重试
   }
 }
 
@@ -153,6 +201,7 @@ async function remove(book: ReferenceBook) {
 }
 
 onMounted(load);
+onUnmounted(stopPolling);
 </script>
 
 <template>
@@ -244,6 +293,7 @@ onMounted(load);
           <div class="material-foot">
             <span class="muted small">共 {{ book.chapterCount }} 章</span>
             <span class="muted small">已抽取 {{ book.extractedCount }}/{{ book.chapterCount }} 章</span>
+            <span v-if="book.extracting" class="badge badge-ok">抽取中</span>
             <span v-if="book.pendingItemCount > 0" class="chip chip-static accent-chip">{{ book.pendingItemCount }} 条待确认</span>
             <span class="muted small foot-time">上传于 {{ formatTime(book.createdAt) }}</span>
           </div>

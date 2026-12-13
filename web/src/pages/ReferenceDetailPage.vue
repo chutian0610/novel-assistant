@@ -217,7 +217,7 @@ onUnmounted(stopPolling);
     <template v-else-if="reference">
       <section class="panel">
         <div class="panel-head">
-          <h2>章节抽取进度</h2>
+          <h2>章节抽取进度 <span v-if="reference.extracting" class="badge badge-ok">抽取中</span></h2>
           <button class="btn btn-primary" type="button" :disabled="extracting || reference.extractedCount === reference.chapterCount" @click="extractAll">
             {{ extracting ? '抽取中……' : reference.extractedCount === 0 ? '开始逐章抽取' : '继续抽取剩余章节' }}
           </button>

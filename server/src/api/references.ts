@@ -20,8 +20,11 @@ import {
   getReferenceTitle,
   hasPendingBookSkeleton,
   insertExtractionItems,
+  isExtracting,
   listExtractionItems,
   listReferences,
+  markExtracting,
+  clearExtracting,
   updateExtractionItem,
   createReference,
   type ExtractionStatus,
@@ -168,6 +171,8 @@ export function referencesRoutes(deps: { db: DB; llm: LLMProvider }) {
   app.post('/references/:id/extract', async (c) => {
     const referenceId = parseId(c.req.param('id'));
     if (!getReference(db, referenceId)) throw new HttpError(404, `参考书 ${c.req.param('id')} 不存在`);
+    // 同书并发守卫（#120）：浏览器循环可能开在多个标签页，双跑会重复消费同一批 pending 章节
+    if (isExtracting(referenceId)) throw new HttpError(409, '该参考书正在抽取中，请勿重复发起');
     const { chapterIds, limit } = parseBody(
       z
         .object({
@@ -177,10 +182,13 @@ export function referencesRoutes(deps: { db: DB; llm: LLMProvider }) {
         .strict(),
       await readJson(c)
     );
+    markExtracting(referenceId);
     try {
       return c.json(await runExtraction(db, llm, referenceId, { chapterIds, limit }));
     } catch (cause) {
       throw mapExtractionError(cause);
+    } finally {
+      clearExtracting(referenceId);
     }
   });
 

@@ -41,7 +41,10 @@ test('txt 上传：预览分章 → 确认上传 → 列表可见', async ({ pag
   await page.getByRole('button', { name: '预览分章' }).click();
   await expect(page.locator('.split-preview-head')).toContainText('识别到 3 章');
   await page.getByRole('button', { name: '确认上传' }).click();
-  await expect(page.locator('.material-card').filter({ hasText: 'e2e拆书预览' })).toBeVisible();
+  const newCard = page.locator('.material-card').filter({ hasText: 'e2e拆书预览' });
+  await expect(newCard).toBeVisible();
+  // 空闲态无「抽取中」徽章（extracting 字段的渲染路径，#120）
+  await expect(newCard.locator('.badge-ok')).toHaveCount(0);
 
   // 清理测试书
   const ctx = await api();
@@ -71,6 +74,8 @@ test('拆书详情页：他处变更自动刷新，抽完停轮（#118）', asyn
   try {
     await page.goto(`/#/references/${book.id}`);
     await expect(page.getByText('已抽取 0 章')).toBeVisible();
+    // 空闲态无「抽取中」徽章（extracting 字段的渲染路径，#120）
+    await expect(page.getByText('抽取中')).toHaveCount(0);
 
     // 模拟另一标签拆完「序章」落库：章节标 done + 一条 pending 队列条目
     seedExtractedChapter(book.id, 1, 'e2e轮询条目');
