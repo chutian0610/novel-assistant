@@ -116,25 +116,28 @@ export function parseProposal(content: string, db: DB, bookId: number): FactReso
   return { entries, rationale };
 }
 
-/** 预览确认后落库：逐条校验目标行存在（防陈旧提案），逐表更新 content/evidence（关系为 relation 字段） */
+/** 预览确认后落库：单事务（防部分更新），逐条校验目标行存在（防陈旧提案），逐表更新 content/evidence（关系为 relation 字段） */
 export function applyFactResolution(db: DB, bookId: number, updates: FactUpdateProposal[]): number {
-  const lookups = buildLookups(db, bookId);
-  let applied = 0;
-  for (const update of updates) {
-    const existing = lookups.findRow(update.table, update.id);
-    if (!existing) continue;
-    if (update.table === 'state') {
-      updateCharacterState(db, bookId, update.id, { content: update.content, evidence: update.evidence });
-    } else if (update.table === 'relation') {
-      updateCharacterRelation(db, bookId, update.id, { relation: update.content, evidence: update.evidence });
-    } else if (update.table === 'timeline') {
-      updateTimelineEvent(db, bookId, update.id, { content: update.content, evidence: update.evidence });
-    } else {
-      updateForeshadow(db, bookId, update.id, { content: update.content, evidence: update.evidence });
+  const apply = db.transaction(() => {
+    const lookups = buildLookups(db, bookId);
+    let applied = 0;
+    for (const update of updates) {
+      const existing = lookups.findRow(update.table, update.id);
+      if (!existing) continue;
+      if (update.table === 'state') {
+        updateCharacterState(db, bookId, update.id, { content: update.content, evidence: update.evidence });
+      } else if (update.table === 'relation') {
+        updateCharacterRelation(db, bookId, update.id, { relation: update.content, evidence: update.evidence });
+      } else if (update.table === 'timeline') {
+        updateTimelineEvent(db, bookId, update.id, { content: update.content, evidence: update.evidence });
+      } else {
+        updateForeshadow(db, bookId, update.id, { content: update.content, evidence: update.evidence });
+      }
+      applied += 1;
     }
-    applied += 1;
-  }
-  return applied;
+    return applied;
+  });
+  return apply();
 }
 
 // ---------- 内部 ----------

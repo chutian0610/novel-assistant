@@ -654,8 +654,10 @@ export interface PipelineRun {
   preparedView: InjectionView | null;
   /** draft/fix 产物：当前正文草稿 */
   draftContent: string | null;
-  /** 已执行的定向重写轮数 */
+  /** 已执行的定向重写轮数（检测闸门） */
   fixRounds: number;
+  /** 已执行的语义自动修复轮数（#165，语义闸门独立计数） */
+  semanticFixRounds: number;
   /** verify 产物：8 维检测报告（双报告之一） */
   detectionReport: DetectionReport | null;
   /** verify 产物：LLM 语义核查报告（双报告之二） */

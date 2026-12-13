@@ -601,3 +601,30 @@ it('修事实预览仅适用于 semantic 项：detection 项 409（#165）', asy
   const res = await env.request.post(`/api/books/${bookId}/chapters/1/suspensions/${item.id}/resolve-fact-preview`, {});
   expect(res.status).toBe(409);
 });
+
+it('作者裁决后续跑不触发自动修复轮：已存在语义项即跳过（#165 review P1-1）', async () => {
+  const llm = new FakeLLM({
+    respond: {
+      draft: draftResult(PASS_TEXT),
+      verify: semanticResult([{ quote: SEM_QUOTE_OLD, explanation: '皇帝已被软禁，不可能当场赐袍', factHint: '' }]),
+    },
+    respondSequence: {
+      // 初始正文 + 自动修复轮段级原样返回（修不掉）→ 挂起
+      draft: [draftResult(PASS_TEXT), draftResult(SEM_QUOTE_OLD)],
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+  await generate(env, bookId);
+  expect((await pendingSuspensions(env, bookId))).toHaveLength(1);
+  const draftCallsBefore = llm.calls.filter((call) => call.task === 'draft').length;
+
+  // 作者「忽略放行」= 接受正文现状：续跑闸门直接对账 commit，不得补做自动重写改写正文
+  const [item] = await pendingSuspensions(env, bookId);
+  const resolve = await env.request.post(`/api/books/${bookId}/chapters/1/suspensions/${item.id}/resolve`, {
+    resolution: 'ignore',
+  });
+  expect(resolve.status).toBe(200);
+  expect(resolve.body.run).toMatchObject({ status: 'done' });
+  expect(resolve.body.chapter.content).toBe(PASS_TEXT); // 正文未被自动轮改写
+  expect(llm.calls.filter((call) => call.task === 'draft')).toHaveLength(draftCallsBefore); // 零新增 draft 调用
+});

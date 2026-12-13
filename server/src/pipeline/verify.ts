@@ -405,9 +405,12 @@ async function runGate(
   // 语义闸门：冲突项按 quote 对账，有 pending 即挂起。
   // 首次冲突先自动定向重写一轮（#165）：修好则复检通过直接 commit，不进队列；
   // 仍冲突（或 quote 定位失败）才建项挂起等人工。low confidence 冲突不参与。
+  // 该章存在过语义项（pending 或已裁决）即跳过自动轮：自动轮机会已用掉，或作者
+  // 已在裁决环中——「忽略放行」等人工结论后不得再被动改写正文（含迁移时点的旧挂起）。
   const conflicts = run.semanticReport?.conflicts ?? [];
   const actionable = conflicts.filter((conflict) => conflict.confidence !== 'low');
-  if (actionable.length > 0 && run.semanticFixRounds < MAX_SEMANTIC_FIX_ROUNDS) {
+  const hasSemanticHistory = listSuspensions(db, bookId, { idx }).some((item) => item.source === 'semantic');
+  if (actionable.length > 0 && !hasSemanticHistory && run.semanticFixRounds < MAX_SEMANTIC_FIX_ROUNDS) {
     await executeSemanticFixRound(db, llm, bookId, idx, run, actionable);
     return 'loop';
   }

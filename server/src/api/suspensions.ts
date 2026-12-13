@@ -127,8 +127,9 @@ export function suspensionsRoutes(deps: { db: DB; llm: LLMProvider }) {
     const { resolution, factUpdates } = parseBody(resolveSchema, await readJson(c));
     try {
       // 修事实闭环（#165）：确认后的提案先落库（行不存在则跳过，apply 内逐条校验），
-      // 再走裁决续跑——复检看到的就是修正后的事实库
+      // 再走裁决续跑——复检看到的就是修正后的事实库。提案落库仅对语义项开放（与预览同口径）。
       if (resolution === 'fact' && factUpdates && factUpdates.length > 0) {
+        if (item.source !== 'semantic') throw new HttpError(409, '事实行修正仅适用于事实矛盾（semantic）挂起项');
         applyFactResolution(db, bookId, factUpdates);
       }
       await resolveFromSuspension(db, llm, bookId, idx, item, resolution);

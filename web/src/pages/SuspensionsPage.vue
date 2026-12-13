@@ -218,6 +218,8 @@ async function confirmFact(applyUpdates: boolean) {
     lastAction.value =
       result.run?.status === 'done' ? `第 ${modal.item.idx} 章已过闸并提交${suffix}` : `第 ${modal.item.idx} 章复检中${suffix}`;
   } catch (cause) {
+    // 关闭模态让错误落在页面级提示上：modal-overlay 全屏遮罩会挡住页面级 actionError
+    factModal.value = null;
     actionError.value = errorMessage(cause);
   } finally {
     factActing.value = false;
@@ -381,6 +383,9 @@ onMounted(load);
           </p>
           <p v-if="semanticCheckedCount" class="error-text">
             含 <strong>事实矛盾 {{ semanticCheckedCount }} 条</strong>：批量处理将跳过逐条阅读证据，请确认已了解各章矛盾内容。
+          </p>
+          <p v-if="batchModal.resolution === 'fact'" class="muted small">
+            批量修正事实仅落决议标记，不生成修正提案、不更新事实库；需要一键改库请逐条「修正事实」走预览确认。
           </p>
           <ul class="suspension-evidence">
             <li v-for="item in checkedItems" :key="item.id">
