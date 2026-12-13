@@ -61,7 +61,9 @@ async function submit() {
   }
   saving.value = true;
   error.value = null;
-  const plannedVolumes = form.plannedVolumes.trim() === '' ? null : Number(form.plannedVolumes);
+  // 规划卷数输入框 type=number：v-model 赋值数字（用户触碰后）或字符串（初始化）——统一转字符串再判空
+  const rawPlanned = typeof form.plannedVolumes === 'number' ? String(form.plannedVolumes) : form.plannedVolumes;
+  const plannedVolumes = rawPlanned === null || rawPlanned.trim() === '' ? null : Number(rawPlanned);
   const body = {
     title: form.title,
     genre: form.genre.trim(),
