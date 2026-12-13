@@ -31,6 +31,7 @@ export const PROVIDER_KIND_LABELS: Record<ProviderKind, string> = {
   embedding: '向量化（embedding）',
 };
 
+/** 与 server/src/api/settings.ts 的 ProviderRow/toProviderJson 为镜像副本（供应商形状不走 store.ts），增删字段须两处同步 */
 export interface Provider {
   id: number;
   name: string;

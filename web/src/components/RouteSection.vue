@@ -189,10 +189,11 @@ function resultText(task: TaskType): string {
             :aria-label="`任务 ${TASK_LABELS[task]} 的覆写模型`"
           >
             <option value="">覆写模型：留空用默认</option>
-            <option v-if="rows[task].draft.model && !(modelsFor(task) ?? []).includes(rows[task].draft.model)" :value="rows[task].draft.model">
-              {{ rows[task].draft.model }}（当前值，不在列表中）
+            <option v-if="rows[task].draft.model.trim() && !(modelsFor(task) ?? []).includes(rows[task].draft.model.trim())" :value="rows[task].draft.model.trim()">
+              {{ rows[task].draft.model.trim() }}（当前值，不在列表中）
             </option>
-            <option v-for="m in modelsFor(task) ?? []" :key="m" :value="m">{{ m }}</option>
+            <!-- 渲染层去重兜底：列表正常来自拉取端（已去重），API 直写可能带重复项，防 v-for 重复 key -->
+            <option v-for="m in [...new Set(modelsFor(task) ?? [])]" :key="m" :value="m">{{ m }}</option>
           </select>
           <input
             v-else

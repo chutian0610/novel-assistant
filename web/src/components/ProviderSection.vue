@@ -135,7 +135,11 @@ function openCreate() {
 
 function openEdit(provider: Provider) {
   editingId.value = provider.id;
-  suppressModelListWatch = true;
+  // 仅在装填会触发 baseUrl/apiKey watch 时 suppress（Vue 对相同值赋值不触发，
+  // 无条件置位会在「取消→再编辑同一供应商」等路径残留，吞掉用户下一次真实编辑——#101 审查）
+  if (form.baseUrl !== provider.baseUrl || form.apiKey !== provider.apiKey) {
+    suppressModelListWatch = true;
+  }
   Object.assign(form, {
     name: provider.name,
     baseUrl: provider.baseUrl,
@@ -222,7 +226,7 @@ async function remove(provider: Provider) {
             <select v-if="fetchedModels && !manualModel" v-model="form.model" class="select" aria-label="从服务拉取的模型列表">
               <option value="" disabled>请选择模型</option>
               <option v-if="form.model && !fetchedModels.includes(form.model)" :value="form.model">{{ form.model }}（当前值，不在列表中）</option>
-              <option v-for="m in fetchedModels" :key="m" :value="m">{{ m }}</option>
+              <option v-for="m in [...new Set(fetchedModels)]" :key="m" :value="m">{{ m }}</option>
             </select>
             <input v-else v-model="form.model" class="input" type="text" placeholder="如：deepseek-chat / bge-m3（ollama 嵌入）" />
             <button class="btn btn-ghost" type="button" :disabled="fetchingModels || form.baseUrl === ''" @click="fetchModels">
@@ -271,7 +275,7 @@ async function remove(provider: Provider) {
             <span class="badge">{{ PROVIDER_KIND_LABELS[provider.kind] }}</span>
           </div>
           <div class="muted small">{{ provider.baseUrl }}</div>
-          <div class="muted small">默认模型：{{ provider.model }} · 模型列表 {{ provider.models.length }} 个</div>
+          <div class="muted small">默认模型：{{ provider.model }}{{ provider.models.length > 0 ? ` · 模型列表 ${provider.models.length} 个` : '' }}</div>
         </div>
         <div class="provider-actions">
           <button class="btn btn-ghost" type="button" @click="openEdit(provider)">编辑</button>

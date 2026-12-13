@@ -69,11 +69,16 @@ it('v22：存量供应商 models_json 默认空列表，行数据不丢（#99）
   );
   expect(Number(db.pragma('user_version', { simple: true }))).toBe(21);
 
-  db.exec(MIGRATIONS[21]!);
-  db.pragma('user_version = 22');
+  // 与 open.ts 迁移器一致：逐段事务执行（对齐 v20 用例范式）
+  db.transaction(() => {
+    db.exec(MIGRATIONS[21]!);
+    db.pragma('user_version = 22');
+  })();
 
-  const row = db.prepare('SELECT * FROM llm_providers WHERE id = ?').get(id) as { name: string; models_json: string };
+  const row = db.prepare('SELECT * FROM llm_providers WHERE id = ?').get(id) as { name: string; base_url: string; model: string; models_json: string };
   expect(row.name).toBe('存量');
+  expect(row.base_url).toBe('http://x/v1');
+  expect(row.model).toBe('chat-m');
   expect(row.models_json).toBe('[]');
   db.close();
 });

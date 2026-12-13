@@ -27,6 +27,7 @@ import { HttpError } from './errors';
 import { parseBody, parseId, readJson } from './validate';
 
 interface ProviderRow {
+  // 与 web/src/types.ts 的 Provider 为镜像副本（供应商形状不走 store.ts），增删字段须两处同步
   id: number;
   name: string;
   base_url: string;
@@ -60,7 +61,9 @@ const ROUTE_WITH_PROVIDER_SELECT = `
 const providerKindSchema = z.enum(['chat', 'embedding']);
 
 // #99 持久化模型列表：设置页拉取结果随保存供应商落库；PATCH 不传 = 保留库中值（表单态过期不破坏存量列表）
-const providerModelsFieldSchema = z.array(z.string().trim().min(1).max(200, '模型名过长')).max(200, '模型列表最多 200 项');
+const providerModelsFieldSchema = z
+  .array(z.string().trim().min(1, '模型名不能为空').max(200, '模型名过长'))
+  .max(200, '模型列表最多 200 项');
 
 const providerCreateSchema = z.object({
   name: z.string().trim().min(1, '名称不能为空').max(100, '名称过长'),

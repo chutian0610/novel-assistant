@@ -72,6 +72,7 @@ export interface TestProvider {
   apiKey: string;
   model: string;
   kind: 'chat' | 'embedding';
+  models: string[];
   enabled: boolean;
   createdAt: string;
   updatedAt: string;
