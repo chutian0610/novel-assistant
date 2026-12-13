@@ -1392,6 +1392,18 @@ h3 {
   font-size: 13px;
 }
 
+/* BookNav 嵌入按钮行（BookDetail 契约组）：去块级外边距、按钮化描边 */
+.outline-actions .book-nav {
+  margin-bottom: 0;
+}
+.outline-actions .book-nav-item {
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.outline-actions .book-nav-item.active {
+  border-color: var(--accent);
+}
+
 /* 书内二级导航（D5 #71，F6 active 态） */
 .book-nav {
   display: flex;
@@ -1426,19 +1438,21 @@ h3 {
   border-radius: 6px;
 }
 .sidebar-book-title {
+  color: #e8edf3;
   font-weight: 600;
   font-size: 14px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 暗色侧栏上的徽标/快切：用暗色系 token，不套亮色 .input/.bg */
 .nav-badge {
   align-self: flex-start;
   padding: 2px 8px;
   border-radius: 10px;
   font-size: 12px;
-  color: var(--muted);
-  background: var(--bg);
+  color: #9aa7b5;
+  background: rgba(255, 255, 255, 0.08);
 }
 .nav-badge-alert {
   color: #fff;
@@ -1447,4 +1461,7 @@ h3 {
 }
 .sidebar-book-switch {
   font-size: 13px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #e8edf3;
+  border-color: rgba(255, 255, 255, 0.14);
 }

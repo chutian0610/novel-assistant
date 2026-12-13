@@ -90,7 +90,7 @@ onMounted(async () => {
       <span v-if="saved" class="ok-text small">已保存</span>
     </div>
     <p class="muted small">
-      全局默认配置，对所有书生效：档案作为常驻必带层进入每次生成的注入视图（注入视图预览页可见）。
+      全局默认配置，对所有书生效：档案作为常驻必带层进入每次生成的注入视图（注入视图页可见）。
     </p>
     <div v-if="loading" class="muted">加载中……</div>
     <template v-else>

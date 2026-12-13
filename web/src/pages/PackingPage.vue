@@ -113,7 +113,7 @@ onMounted(load);
   <div class="page">
     <header class="page-head">
       <RouterLink :to="`/books/${bookId}`" class="muted small">← 返回书详情</RouterLink>
-      <h1>注入视图预览<template v-if="book"> · {{ book.title }}</template></h1>
+      <h1>注入视图<template v-if="book"> · {{ book.title }}</template></h1>
       <p class="page-sub">
         装填进 prompt 的子集：必带层（书契约 / 作者偏好 / 本章大纲 / 出场角色运行时）永不丢失，相关性层按相关度选材、按预算截断，
         注入一律按章节号升序（ADR-0002）。全量库与注入视图严格分离。

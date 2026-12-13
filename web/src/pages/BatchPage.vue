@@ -114,7 +114,7 @@ onMounted(load);
   <div class="page">
     <header class="page-head">
       <RouterLink :to="`/books/${bookId}`" class="muted small">← 返回书详情</RouterLink>
-      <h1>跑批仪表盘<template v-if="book"> · {{ book.title }}</template></h1>
+      <h1>跑批<template v-if="book"> · {{ book.title }}</template></h1>
       <p class="page-sub">
         连跑在后台执行：从这里启动、看进度、随时停止；关掉页面不影响生成，回来这里看结果。
         每章需多次模型调用、通常数分钟；到达上限自动暂停待审，任一章挂起即阻塞后续（到挂起队列处理后恢复）。

@@ -8,8 +8,9 @@ import type { Book, SuspensionListResponse } from './types';
 const route = useRoute();
 const router = useRouter();
 const bookId = computed(() => {
-  const match = route.path.match(/^\/books\/(\d+)/);
-  return match ? Number(match[1]) : null;
+  const raw = route.params.id;
+  const id = raw !== undefined ? Number(raw) : NaN;
+  return Number.isInteger(id) && id > 0 ? id : null;
 });
 
 const currentBook = ref<Book | null>(null);
@@ -41,7 +42,7 @@ async function loadRecentBooks() {
   }
 }
 
-watch(bookId, loadBookContext);
+watch(() => route.fullPath, loadBookContext);
 onMounted(() => {
   loadBookContext();
   loadRecentBooks();
