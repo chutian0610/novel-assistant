@@ -7,12 +7,29 @@ const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabi
  * 模态行为统一（D8 #74，F32）：Esc→onEscape、Tab 在面板内圈禁、初始焦点落面板内
  * 首个（或指定）可聚焦元素。visible 由调用方持有（v-if 控制 .modal-overlay）。
  */
-export function useModal(visible: Ref<boolean>, panel: Ref<HTMLElement | null>, onEscape: () => void) {
+export function useModal(
+  visible: Ref<boolean>,
+  panel: Ref<HTMLElement | null>,
+  onEscape: () => void,
+  options: { onEnter?: () => void } = {}
+) {
   function onKeydown(event: KeyboardEvent) {
     if (!visible.value) return;
     if (event.key === 'Escape') {
+      // 嵌套模态（如 picker 上叠确认框）：只有焦点在自家面板内（或尚未聚焦）时才响应，
+      // 避免「想关上层确认框却连带关掉整个 picker」
+      const focusInside = panel.value !== null && panel.value.contains(document.activeElement);
+      if (!focusInside && document.activeElement !== document.body) return;
       event.preventDefault();
       onEscape();
+      return;
+    }
+    if (event.key === 'Enter' && options.onEnter && panel.value?.contains(document.activeElement)) {
+      // spec：Enter=确认（textarea 内不劫持换行）
+      const target = document.activeElement;
+      if (target instanceof HTMLTextAreaElement) return;
+      event.preventDefault();
+      options.onEnter();
       return;
     }
     if (event.key !== 'Tab' || !panel.value) return;

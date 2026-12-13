@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { ref, toRef, watch } from 'vue';
 import { useModal } from '../composables/useModal';
 
 const props = defineProps<{
@@ -14,15 +14,16 @@ const props = defineProps<{
 const emit = defineEmits<{ confirm: []; cancel: [] }>();
 
 const panel = ref<HTMLElement | null>(null);
-const openRef = computed(() => props.open);
-const { focusInitial } = useModal(openRef, panel, () => emit('cancel'));
+const openRef = toRef(props, 'open');
+const { focusInitial } = useModal(openRef, panel, () => emit('cancel'), { onEnter: () => emit('confirm') });
 
-// open 翻转时同步焦点（v-if 卸载重挂）
+// open 翻转时同步焦点（v-if 卸载重挂；post 保证 DOM 已渲染再取焦点）
 watch(
   () => props.open,
   (open) => {
     if (open) focusInitial();
-  }
+  },
+  { flush: 'post' }
 );
 </script>
 

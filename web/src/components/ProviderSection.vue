@@ -85,6 +85,7 @@ async function remove(provider: Provider) {
 
 <template>
   <section class="panel">
+    <p v-if="actionError" class="error-text">{{ actionError }}</p>
     <div class="panel-head">
       <div>
         <h2>供应商管理</h2>
