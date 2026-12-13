@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
-import type { ExtractRunResponse, ExtractTaskSummary, ExtractionItem, ExtractionListResponse, ReferenceDetail, ReferenceListResponse } from '../types';
+import type { BulkAcceptResponse, ExtractRunResponse, ExtractTaskSummary, ExtractionItem, ExtractionListResponse, ReferenceDetail, ReferenceListResponse } from '../types';
 import ExtractionCard from '../components/ExtractionCard.vue';
 
 const route = useRoute();
@@ -20,6 +20,8 @@ const extracting = ref(false);
 const extractMessage = ref<string | null>(null);
 /** 全书骨骼提取 / 一键仿写共用的忙状态（两者都产出入队条目） */
 const skeletonBusy = ref(false);
+/** 批量确认入库忙状态（issue #128） */
+const bulkBusy = ref(false);
 
 const progressPercent = computed(() =>
   reference.value && reference.value.chapterCount > 0
@@ -145,6 +147,28 @@ async function stopExtract() {
     extractMessage.value = '正在停止……当前批完成后收尾。';
   } catch (cause) {
     actionError.value = errorMessage(cause);
+  }
+}
+
+/** 批量确认入库（issue #128）：一键入库全部待确认条目；重名冲突条目服务端跳过保持 pending，
+ * 确认弹窗先行告知数量与跳过语义，避免误点大批量入库难以撤回 */
+async function acceptAllPending() {
+  const count = pendingItems.value.length;
+  if (count === 0) return;
+  if (!window.confirm(`将一次性入库 ${count} 条待确认素材（与已有素材重名的会跳过，仍留在队列逐条处理）。确认全部通过？`)) return;
+  bulkBusy.value = true;
+  actionError.value = null;
+  try {
+    const res = await api.post<BulkAcceptResponse>(`/api/references/${referenceId.value}/extractions/accept-all`, {});
+    extractMessage.value =
+      res.conflicts.length > 0
+        ? `批量入库 ${res.accepted} 条；${res.conflicts.length} 条与已有素材重名已跳过，请逐条处理。`
+        : `批量入库 ${res.accepted} 条。`;
+    await reloadQueue();
+  } catch (cause) {
+    actionError.value = errorMessage(cause);
+  } finally {
+    bulkBusy.value = false;
   }
 }
 
@@ -304,6 +328,15 @@ onUnmounted(() => {
         <div class="panel-head">
           <h2>确认队列（{{ pendingItems.length }}）</h2>
           <div class="material-actions">
+            <button
+              class="btn"
+              type="button"
+              :disabled="pendingItems.length === 0 || bulkBusy"
+              title="一键入库全部待确认素材；与已有素材重名的条目会跳过，留待逐条处理"
+              @click="acceptAllPending"
+            >
+              {{ bulkBusy ? '批量入库中……' : `全部通过（${pendingItems.length}）` }}
+            </button>
             <button
               class="btn"
               type="button"

@@ -14,6 +14,7 @@ import {
 } from '../references/split';
 import {
   archiveExtractionItem,
+  bulkAcceptExtractionItems,
   deleteReference,
   findConflictMaterial,
   getExtractionItem,
@@ -378,6 +379,22 @@ export function referencesRoutes(deps: { db: DB; llm: LLMProvider }) {
     requirePendingItem(id);
     archiveExtractionItem(db, id, 'rejected');
     return c.json(getExtractionItem(db, id));
+  });
+
+  /** 批量确认入库（issue #128）：单事务清空该参考书 pending 队列，重名冲突条目跳过待人工；
+   * 向量索引在事务提交后逐条 best-effort 同步（embed 未配置/失败不阻塞，T16），仅回报计数 */
+  app.post('/references/:id/extractions/accept-all', async (c) => {
+    const referenceId = parseId(c.req.param('id'));
+    if (!getReference(db, referenceId)) throw new HttpError(404, `参考书 ${referenceId} 不存在`);
+    const outcome = bulkAcceptExtractionItems(db, referenceId);
+    let embedFailed = 0;
+    for (const materialId of outcome.materialIds) {
+      const material = getMaterial(db, materialId);
+      if (!material) continue;
+      const result = await syncMaterialEmbedding(db, llm, material);
+      if (!result.ok) embedFailed += 1;
+    }
+    return c.json({ accepted: outcome.accepted, conflicts: outcome.conflicts, embedFailed });
   });
 
   return app;

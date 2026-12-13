@@ -387,6 +387,13 @@ export interface ExtractionListResponse {
   total: number;
 }
 
+/** 批量确认入库响应（issue #128）：conflicts 为重名跳过的条目明细（保持 pending 待人工处理） */
+export interface BulkAcceptResponse {
+  accepted: number;
+  conflicts: { id: number; title: string; conflictTitle: string }[];
+  embedFailed: number;
+}
+
 // ---- 注入视图（与 server/src/packing/pack.ts 为镜像副本，增删字段须两处同步） ----
 
 export type PackingLayerKey = 'contract' | 'authorProfile' | 'outline' | 'recentSummaries' | 'characters' | 'relevance';

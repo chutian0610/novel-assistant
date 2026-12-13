@@ -1,5 +1,5 @@
 import type { DB } from '../db/open';
-import type { MaterialFieldPatch, MaterialPayload, MaterialType } from '../materials/store';
+import { createMaterial, type MaterialFieldPatch, type MaterialPayload, type MaterialSource, type MaterialType } from '../materials/store';
 
 export type ReferenceFormat = 'txt' | 'epub';
 export type ExtractionStatus = 'pending' | 'accepted' | 'rejected';
@@ -330,6 +330,46 @@ export function archiveExtractionItem(
   });
   const archived = run();
   return archived === null ? null : getExtractionItem(db, id);
+}
+
+export interface BulkAcceptOutcome {
+  accepted: number;
+  /** 重名冲突未入库的条目（保持 pending，留给人工逐条裁决 new/merge/skip） */
+  conflicts: { id: number; title: string; conflictTitle: string }[];
+  /** 本次新建素材 id（API 层据此事后同步向量索引） */
+  materialIds: number[];
+}
+
+/** 批量确认入库（issue #128）：单事务处理该参考书全部 pending 条目，口径与单条 accept 的 new 分支一致。
+ * 与全局库同类型同名的条目跳过（含同批先入库产生的重名），交人工逐条处理；embed 同步在 API 层事务外做。 */
+export function bulkAcceptExtractionItems(db: DB, referenceId: number): BulkAcceptOutcome {
+  const run = db.transaction((): BulkAcceptOutcome => {
+    const outcome: BulkAcceptOutcome = { accepted: 0, conflicts: [], materialIds: [] };
+    const items = listExtractionItems(db, referenceId, 'pending').items;
+    const book = getReferenceTitle(db, referenceId) ?? '';
+    for (const item of items) {
+      const conflict = findConflictMaterial(db, item.type, item.title);
+      if (conflict) {
+        outcome.conflicts.push({ id: item.id, title: item.title, conflictTitle: conflict.title });
+        continue;
+      }
+      const chapterLabel = item.sourceSkeleton ? `仿写自《${item.sourceSkeleton.title}》` : item.chapterTitle;
+      const source: MaterialSource = { kind: 'reference', book, chapter: chapterLabel };
+      const created = createMaterial(db, {
+        type: item.type,
+        title: item.title,
+        content: item.content,
+        payload: item.payload,
+        tags: [],
+        source,
+      });
+      archiveExtractionItem(db, item.id, 'accepted', 'new', created.id);
+      outcome.materialIds.push(created.id);
+      outcome.accepted += 1;
+    }
+    return outcome;
+  });
+  return run();
 }
 
 // ---------- 内部 ----------
