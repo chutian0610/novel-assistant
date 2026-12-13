@@ -138,11 +138,11 @@ const llm = new FakeLLM({
 - 隔离实例（事实上的主力开发环境：验收/试验/长跑实验，不碰开发库）：`npm run dev:isolated`——后端 `:8801` + 独立库 `data/local.sqlite` + 前端 `:5175`。健康检查：`curl http://localhost:8801/health`。
 - e2e 冒烟：`npm run test:e2e`（Playwright）自带第三套环境——后端 `:8811` + 前端 `:5176` + 库 `data/e2e.sqlite`。每轮启动前由 `e2e:server` 脚本清空重建，用例经 API 自建数据、互不依赖库的既往状态。
 
-三套环境端口互不重叠（dev 8788/5173、隔离 8801/5175、e2e 8811/5176），可并存；生产实例（8788）与 dev 同端口，勿同时起。术语（开发库/生产库/隔离库/临时库/e2e 库）以根目录 [GLOSSARY.md](../GLOSSARY.md) 为准。`data/` 库文件归属与重置（统一入口 `npm run db:reset <dev|local|e2e|all>`）：
+三套环境端口互不重叠（dev 8788/5173、隔离 8801/5175、e2e 8811/5176），可并存；生产实例（8788）与 dev 同端口，勿同时起。术语（开发库/生产库/隔离库/临时库/e2e 库）以根目录 [GLOSSARY.md](../GLOSSARY.md) 为准。库文件归属与重置（统一入口 `npm run db:reset <dev|local|e2e|prod|all>`）：
 
 ```
 data/
-├── dev.sqlite    # 开发/生产默认库——干净起点
+├── dev.sqlite    # 开发库——干净起点
 ├── local.sqlite  # 隔离实例手动验收/仿真库——持久，装真实数据
 ├── e2e.sqlite    # Playwright 冒烟库——每轮清空重建
 └── logs/         # 长跑实验日志与哨兵
