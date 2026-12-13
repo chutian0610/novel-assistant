@@ -129,8 +129,34 @@ export function splitTxtChaptersFromMatched(raw: string, matched: Set<number>): 
   return buildChapters(splitLines(raw), matched);
 }
 
-/** epub → 按 spine 顺序拼接的纯文本（含元数据书名，缺失时为 undefined） */
-export function parseEpub(buffer: Buffer): { title?: string; text: string } {
+/** epub 解析结果：元数据书名 + spine 每文档一章（#126，不依赖标题正则） */
+export interface EpubParseResult {
+  title?: string;
+  chapters: ParsedChapter[];
+}
+
+/** 标题规范化：实体解码 + 空白折叠——章名与书名（含两者相等比较）共用同一口径 */
+function normalizeTitle(raw: string): string {
+  return decodeEntities(raw).replace(/\s+/g, ' ').trim();
+}
+
+/** 文档内章名：首个 h1-h6 文本优先（so-novel 等产出每章一个 xhtml，标题在正文 heading）；无 heading 回退 head <title>，与书名相同视为书级标题不采用 */
+function extractDocTitle(html: string, bookTitle: string | undefined, fallback: string): string {
+  const heading = /<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/i.exec(html)?.[1];
+  if (heading !== undefined) {
+    const text = normalizeTitle(heading.replace(/<[^>]+>/g, ''));
+    if (text !== '') return text;
+  }
+  const headTitle = /<title[^>]*>([^<]*)<\/title>/i.exec(html)?.[1];
+  if (headTitle !== undefined) {
+    const text = normalizeTitle(headTitle);
+    if (text !== '' && text !== bookTitle) return text;
+  }
+  return fallback;
+}
+
+/** epub → spine 每文档一章（epub 结构本身就是分章依据，#126）：空文档（封面等）跳过，全空视为不可读 */
+export function parseEpub(buffer: Buffer): EpubParseResult {
   let entries: Record<string, Uint8Array>;
   try {
     entries = unzipSync(new Uint8Array(buffer));
@@ -143,11 +169,12 @@ export function parseEpub(buffer: Buffer): { title?: string; text: string } {
   if (!opfPath || !(opfPath in entries)) throw new Error('无法解析 epub：container.xml 缺少 rootfile');
 
   const opfXml = readText(entries, opfPath);
-  // dc:title 兼容命名空间前缀（so-novel 等 EPUB4J 产出用 <opf:package>/<opf:item> 形态，#114）；无前缀 <title> 同样兼容
-  const title = /<(?:[\w.-]+:)?title[^>]*>([^<]+)<\/(?:[\w.-]+:)?title>/.exec(opfXml)?.[1]?.trim();
+  // dc:title 兼容命名空间前缀（so-novel 等 EPUB4J 产出用 <opf:package>/<opf:item> 形态，#114）；无前缀 <title> 同样兼容；实体解码与章名同口径
+  const rawTitle = /<(?:[\w.-]+:)?title[^>]*>([^<]+)<\/(?:[\w.-]+:)?title>/.exec(opfXml)?.[1];
+  const title = rawTitle === undefined ? undefined : normalizeTitle(rawTitle) || undefined;
   const baseDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1) : '';
 
-  // manifest id → href（只取 HTML 文档，属性顺序无关），按 spine 顺序拼接。
+  // manifest id → href（只取 HTML 文档，属性顺序无关），按 spine 顺序逐文档成章。
   // 标签名兼容可选命名空间前缀（<opf:item> 等，#114）
   const hrefs = new Map<string, string>();
   for (const [tag] of opfXml.matchAll(/<(?:[\w.-]+:)?item\s+([^>]*?)\/?>/g)) {
@@ -157,15 +184,19 @@ export function parseEpub(buffer: Buffer): { title?: string; text: string } {
     if (id && href && mediaType && /xhtml|html/.test(mediaType)) hrefs.set(id, href);
   }
   const spineIds = [...opfXml.matchAll(/<(?:[\w.-]+:)?itemref\s+[^>]*idref="([^"]+)"/g)].map((m) => m[1]!);
-  const parts: string[] = [];
+  const chapters: ParsedChapter[] = [];
   for (const id of spineIds) {
     const href = hrefs.get(id);
     if (!href) continue;
     const entryPath = decodeURIComponent(href.startsWith('/') ? href.slice(1) : baseDir + href);
-    if (entryPath in entries) parts.push(htmlToText(readText(entries, entryPath)));
+    if (!(entryPath in entries)) continue;
+    const html = readText(entries, entryPath);
+    const text = htmlToText(html);
+    if (text === '') continue; // 封面/纯图页无文本
+    chapters.push({ title: extractDocTitle(html, title, `第 ${chapters.length + 1} 章`), content: text });
   }
-  if (parts.length === 0) throw new Error('无法解析 epub：spine 中没有可读的 HTML 文档');
-  return { title, text: parts.join('\n\n') };
+  if (chapters.length === 0) throw new Error('无法解析 epub：spine 中没有可读的非空 HTML 文档');
+  return { title, chapters };
 }
 
 function readText(entries: Record<string, Uint8Array>, path: string): string {

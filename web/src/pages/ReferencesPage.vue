@@ -113,7 +113,7 @@ async function previewSplit() {
     return;
   }
   if (format.value !== 'txt') {
-    uploadError.value = '分章预览仅支持 txt（epub 由内部结构托底，直接上传即可）';
+    uploadError.value = '分章预览仅支持 txt（epub 按 spine 结构分章，直接上传即可）';
     return;
   }
   const pattern = titlePattern.value.trim();
