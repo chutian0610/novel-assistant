@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
+import BookNav from '../components/BookNav.vue';
 import { isTaskActive, useBatchRun } from '../composables/useBatchRun';
 import type { Book, PipelineSettings, QueueItem, QueueResponse } from '../types';
 import { BATCH_STOP_REASON_LABELS, INTERVENTION_MODE_LABELS, PIPELINE_STATUS_LABELS, PIPELINE_STAGE_LABELS } from '../types';
@@ -113,12 +114,14 @@ onMounted(load);
   <div class="page">
     <header class="page-head">
       <RouterLink :to="`/books/${bookId}`" class="muted small">← 返回书详情</RouterLink>
-      <h1>跑批仪表盘<template v-if="book"> · {{ book.title }}</template></h1>
+      <h1>跑批<template v-if="book"> · {{ book.title }}</template></h1>
       <p class="page-sub">
         连跑在后台执行：从这里启动、看进度、随时停止；关掉页面不影响生成，回来这里看结果。
         每章需多次模型调用、通常数分钟；到达上限自动暂停待审，任一章挂起即阻塞后续（到挂起队列处理后恢复）。
       </p>
     </header>
+
+    <BookNav :book-id="bookId" />
 
     <div v-if="loading" class="panel muted">加载中……</div>
     <div v-else-if="loadError" class="panel error-text">{{ loadError }}</div>

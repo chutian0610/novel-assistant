@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
+import BookNav from '../components/BookNav.vue';
 import type { Book, ChapterMetrics, ChapterMetricsResponse, MetricKey, PipelineSettings, RadarResponse, SimilarityReport, ThrillType } from '../types';
 import { HOOK_RATING_LABELS, METRIC_KEY_LABELS, METRIC_KEYS, THRILL_TYPE_LABELS } from '../types';
 
@@ -119,6 +120,8 @@ onMounted(load);
         <RouterLink :to="`/books/${bookId}/writing`" class="small">去写作台生成</RouterLink>
       </p>
     </header>
+
+    <BookNav :book-id="bookId" />
 
     <div v-if="loading" class="panel muted">加载中……</div>
     <div v-else-if="loadError" class="panel error-text">{{ loadError }}</div>

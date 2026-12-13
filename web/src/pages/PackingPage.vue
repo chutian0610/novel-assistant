@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
+import BookNav from '../components/BookNav.vue';
 import type { Book, InjectionView, OutlineTree, PackingItem } from '../types';
 
 const route = useRoute();
@@ -112,12 +113,14 @@ onMounted(load);
   <div class="page">
     <header class="page-head">
       <RouterLink :to="`/books/${bookId}`" class="muted small">← 返回书详情</RouterLink>
-      <h1>注入视图预览<template v-if="book"> · {{ book.title }}</template></h1>
+      <h1>注入视图<template v-if="book"> · {{ book.title }}</template></h1>
       <p class="page-sub">
         装填进 prompt 的子集：必带层（书契约 / 作者偏好 / 本章大纲 / 出场角色运行时）永不丢失，相关性层按相关度选材、按预算截断，
         注入一律按章节号升序（ADR-0002）。全量库与注入视图严格分离。
       </p>
     </header>
+
+    <BookNav :book-id="bookId" />
 
     <div v-if="loading" class="panel muted">正在向量检索与装填计算……首次打开或输入变更后约需 10–60 秒（本地 embedding 排队时更久）；同一章重复查看会命中缓存秒回。</div>
     <div v-else-if="loadError" class="panel error-text">{{ loadError }}</div>

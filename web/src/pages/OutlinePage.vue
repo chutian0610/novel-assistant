@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
+import BookNav from '../components/BookNav.vue';
 import type { Book, ChapterOutline, OutlineStatus, OutlineTree, Volume } from '../types';
 import { OUTLINE_STATUS_LABELS } from '../types';
 import OutlineEditor from '../components/OutlineEditor.vue';
@@ -167,6 +168,8 @@ onMounted(load);
       <h1>两级大纲<template v-if="book"> · {{ book.title }}</template></h1>
       <p class="page-sub">卷纲承载叙事弧线，章纲挂在卷下；章纲经「草稿→已批准→锁定」流转，锁定后生成管线与编辑均不可改动，解锁需显式操作。</p>
     </header>
+
+    <BookNav :book-id="bookId" />
 
     <div v-if="loading" class="panel muted">加载中……</div>
     <div v-else-if="loadError" class="panel error-text">{{ loadError }}</div>

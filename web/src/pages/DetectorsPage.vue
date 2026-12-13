@@ -85,7 +85,7 @@ function loadSample() {
 <template>
   <div class="page">
     <header class="page-head">
-      <h1>检测工具</h1>
+      <h1>检测维度配置</h1>
       <p class="page-sub">
         8 维确定性统计检测（词汇多样性 / 句长波动 / 3-gram 重复 / 模板套话 / 标点节奏 / 对白比例 / 情绪密度 / 语义平滑），
         加权合成 AI 倾向分。纯代码指标，不经 LLM。阈值可在设置页调整；从已有章节选入文本将在写作台（章节管线）接入后支持。
