@@ -194,8 +194,8 @@ it('素材推荐：BM25 路（无 embed 路由降级）召回契约相关素材�
   const ids = res.body.recommendations.map((r: { materialId: number }) => r.materialId);
   expect(ids).toContain(hit.id);
   expect(ids).not.toContain(referenced.id); // 已引用不出现
-  // 召回是 OR 语义、弱相关素材合法入榜（与装填检索同设计）；BM25 具体名次属实现细节不在此断言
-  void miss;
+  // WHERE rank IS NOT NULL 过滤后：零词元交集的素材无 FTS rank，不应入榜（#137 审查修复的回归锁定）
+  expect(ids).not.toContain(miss.id);
 });
 
 it('素材推荐：embed 路由可用时向量路参与（vectorPathUsed=true）且 limit 生效', async () => {

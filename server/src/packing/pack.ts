@@ -3,7 +3,7 @@ import type { DB } from '../db/open';
 import { embeddingSimilarity, embedRouteModel, getMaterialEmbedding } from '../embeddings/store';
 import { CHARACTER_STATE_CATEGORY_LABELS, listCharacterStates } from '../facts/store';
 import { getAuthorProfileView } from '../profile/store';
-import { buildRecallQuery } from '../materials/search';
+import { buildRecallQuery, fuseRanks, ranksFromRows, type RankMap } from '../materials/search';
 import type { MaterialType } from '../materials/store';
 import { getOutlineTree } from '../outlines/store';
 import { getPipelineConfig } from '../pipeline/config';
@@ -277,8 +277,6 @@ function charactersLayer(db: DB, bookId: number, chapter: number): PackingLayer 
 // ---------- 相关性层 ----------
 
 /** 单路召回的名次表：materialId → 1 起始名次 */
-type RankMap = Map<number, number>;
-
 /**
  * 混合相关性检索：BM25 与向量余弦双路召回，RRF 融合名次，按融合名次整条装填。
  * 降级语义：embed 路由未配置 / 查询嵌入失败 / 素材无当前模型向量时，向量路整体缺席，
@@ -305,13 +303,13 @@ async function relevanceLayer(db: DB, llm: LLMProvider, bookId: number, target: 
          LIMIT ?`
       )
       .all(matchQuery, bookId, RELEVANCE_CANDIDATE_LIMIT) as { material_id: number; rank: number }[];
-    rows.forEach((row, index) => bm25Ranks.set(row.material_id, index + 1));
+    for (const [id, rank] of ranksFromRows(rows)) bm25Ranks.set(id, rank);
   }
 
   // 路 2：向量余弦（T17，可选增强）。查询嵌入失败或路由不可用 → 整路缺席，不阻塞装填。
   // 不设相似度截断：真实嵌入模型对无关文本也给非零余弦，弱相似素材照进名次，
   // 由 RRF 权重随名次衰减 + 预算截断自然沉底（截断从融合名次末尾开始）。
-  const vectorRanks: RankMap = new Map();
+  let vectorRanks: RankMap = new Map();
   const embedModel = embedRouteModel(db);
   if (embedModel !== null && queryText.trim() !== '') {
     try {
@@ -326,9 +324,11 @@ async function relevanceLayer(db: DB, llm: LLMProvider, bookId: number, target: 
           if (!vector) continue; // 缺当前模型向量的素材不参与向量路（失败/未索引的自动跳过）
           scored.push({ materialId: row.material_id, similarity: embeddingSimilarity(queryVector, vector) });
         }
-        scored
-          .sort((a, b) => b.similarity - a.similarity || a.materialId - b.materialId)
-          .forEach((entry, index) => vectorRanks.set(entry.materialId, index + 1));
+        vectorRanks = new Map(
+          scored
+            .sort((a, b) => b.similarity - a.similarity || a.materialId - b.materialId)
+            .map((entry, index) => [entry.materialId, index + 1] as const)
+        );
       }
     } catch {
       // 查询嵌入失败 → 降级纯 BM25（装填永不因增强路失败而失败）
@@ -337,19 +337,8 @@ async function relevanceLayer(db: DB, llm: LLMProvider, bookId: number, target: 
   // 单路名次标注只在向量路真正参与时携带（降级即纯 BM25，标注缺席 = V1 形态）
   const vectorPathUsed = vectorRanks.size > 0;
 
-  // RRF 融合：score = Σ 1/(k+单路名次)；两路全缺的 id 不会出现。融合名次并列时 BM25 优先、再按 id 稳定排序
-  const candidateIds = new Set<number>([...bm25Ranks.keys(), ...vectorRanks.keys()]);
-  const fused = [...candidateIds]
-    .map((materialId) => {
-      const bm25Rank = bm25Ranks.get(materialId);
-      const vectorRank = vectorRanks.get(materialId);
-      let score = 0;
-      if (bm25Rank !== undefined) score += 1 / (RRF_K + bm25Rank);
-      if (vectorRank !== undefined) score += 1 / (RRF_K + vectorRank);
-      return { materialId, bm25Rank, vectorRank, score };
-    })
-    .sort((a, b) => b.score - a.score || (a.bm25Rank ?? Infinity) - (b.bm25Rank ?? Infinity) || a.materialId - b.materialId)
-    .map((entry, index) => ({ ...entry, rank: index + 1 }));
+  // RRF 融合核共享（materials/search.ts fuseRanks）：两路全缺的 id 不会出现
+  const fused = fuseRanks(bm25Ranks, vectorRanks, RRF_K);
 
   // 候选按融合名次排列，整条预算装填：填满即停（截断语义）；额度是必带层之外的剩余预算
   let used = 0;

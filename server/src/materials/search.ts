@@ -49,3 +49,41 @@ export function buildRecallQuery(input: string): string | null {
   if (terms.length === 0) return null;
   return [...new Set(terms)].join(' OR ');
 }
+
+// ---------- 双路检索共享融合核（issue #137 审查提取：装填检索与素材推荐共用，防口径漂移） ----------
+
+export type RankMap = Map<number, number>;
+
+/** 把 BM25/向量单路的有序行（名次=数组序）收成名次映射 */
+export function ranksFromRows<T extends { material_id: number }>(rows: T[]): RankMap {
+  const ranks: RankMap = new Map();
+  rows.forEach((row, index) => ranks.set(row.material_id, index + 1));
+  return ranks;
+}
+
+export interface FusedCandidate {
+  materialId: number;
+  bm25Rank?: number;
+  vectorRank?: number;
+  score: number;
+  rank: number;
+}
+
+/**
+ * RRF 融合：score = Σ 1/(k+单路名次)；融合名次并列时 BM25 优先、再按 id 稳定排序。
+ * 单路缺席（BM25 无可分词内容 / embed 降级）自然退化为另一路的名次序——调用方各自构造单路映射后在此汇合。
+ */
+export function fuseRanks(bm25Ranks: RankMap, vectorRanks: RankMap, k = 60): FusedCandidate[] {
+  const candidateIds = new Set<number>([...bm25Ranks.keys(), ...vectorRanks.keys()]);
+  return [...candidateIds]
+    .map((materialId) => {
+      const bm25Rank = bm25Ranks.get(materialId);
+      const vectorRank = vectorRanks.get(materialId);
+      let score = 0;
+      if (bm25Rank !== undefined) score += 1 / (k + bm25Rank);
+      if (vectorRank !== undefined) score += 1 / (k + vectorRank);
+      return { materialId, bm25Rank, vectorRank, score };
+    })
+    .sort((a, b) => b.score - a.score || (a.bm25Rank ?? Infinity) - (b.bm25Rank ?? Infinity) || a.materialId - b.materialId)
+    .map((entry, index) => ({ ...entry, rank: index + 1 }));
+}

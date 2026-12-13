@@ -82,9 +82,12 @@ async function adopt() {
         <li v-for="item in recommendations" :key="item.materialId">
           <label class="checkbox-label">
             <input type="checkbox" :checked="selected.has(item.materialId)" @change="toggle(item.materialId)" />
-            <span class="recommend-title">【{{ item.typeLabel }}】{{ item.title }}</span>
+            <span class="recommend-title">{{ item.rank }}. 【{{ item.typeLabel }}】{{ item.title }}</span>
           </label>
-          <p class="muted small recommend-content">{{ item.content.slice(0, 120) }}{{ item.content.length > 120 ? '……' : '' }}</p>
+          <p class="muted small recommend-content">
+            {{ item.content.slice(0, 120) }}{{ item.content.length > 120 ? '……' : '' }}
+            <template v-if="item.source.book.trim() !== ''">（出处：{{ item.source.book }} {{ item.source.chapter }}）</template>
+          </p>
         </li>
       </ul>
 
