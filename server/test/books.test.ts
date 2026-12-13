@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { createTestApp, seedBook, seedBookMaterial, seedMaterial, type TestBook } from './helpers';
+import { FakeLLM } from '../src/llm/fake';
+import { configureRoute, createTestApp, seedBook, seedBookMaterial, seedMaterial, type TestBook } from './helpers';
 
 it('新建书并回读书契约元数据（题材/基调/承诺）', async () => {
   const { request } = createTestApp();
@@ -126,4 +127,44 @@ it('删除书只删书内引用，全局素材不受影响', async () => {
   expect(refs.count).toBe(0);
 
   expect((await env.request.delete('/api/books/999')).status).toBe(404);
+});
+
+// ---------- 契约 AI 起草（#135） ----------
+
+it('契约起草：合法 LLM 响应 → 200 返回三字段草案 + model', async () => {
+  const llm = new FakeLLM({
+    respond: { outline: { content: '{"genre":"东方玄幻","tone":"热血爽文","promise":"主角稳步升级，无虐主，伏笔必回收。"}', model: 'outline-model' } },
+  });
+  const env = createTestApp(llm);
+  await configureRoute(env.request, 'outline');
+
+  const res = await env.request.post('/api/books/contract-draft', { idea: '重生复仇，步步为营', title: '试剑天下' });
+  expect(res.status).toBe(200);
+  expect(res.body).toEqual({ genre: '东方玄幻', tone: '热血爽文', promise: '主角稳步升级，无虐主，伏笔必回收。', model: 'outline-model' });
+  // prompt 带上了书名与想法
+  expect(llm.calls[0]!.req.messages[1]!.content).toContain('试剑天下');
+  expect(llm.calls[0]!.req.messages[1]!.content).toContain('重生复仇');
+});
+
+it('契约起草校验：idea 缺失/超长 → 400；路由未配置 → 409；LLM 非法输出/缺字段 → 502', async () => {
+  const llm = new FakeLLM();
+  const env = createTestApp(llm);
+  expect((await env.request.post('/api/books/contract-draft', { title: 'x' })).status).toBe(400);
+  expect((await env.request.post('/api/books/contract-draft', { idea: '好'.repeat(501) })).status).toBe(400);
+  // 路由未配置
+  expect((await env.request.post('/api/books/contract-draft', { idea: '重生复仇' })).status).toBe(409);
+
+  await configureRoute(env.request, 'outline');
+  const bad = await env.request.post('/api/books/contract-draft', { idea: '重生复仇' });
+  expect(bad.status).toBe(502);
+  expect(bad.body.error).toContain('契约草案');
+
+  const llm2 = new FakeLLM({
+    respond: { outline: { content: '{"genre":"东方玄幻","tone":"热血爽文"}', model: 'm' } },
+  });
+  const env2 = createTestApp(llm2);
+  await configureRoute(env2.request, 'outline');
+  const missing = await env2.request.post('/api/books/contract-draft', { idea: '重生复仇' });
+  expect(missing.status).toBe(502);
+  expect(missing.body.error).toContain('缺少');
 });

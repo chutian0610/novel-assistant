@@ -18,6 +18,9 @@ import {
 import type { DB } from '../db/open';
 import { deleteChapterBlockEmbeddingsByBook } from '../embeddings/store';
 import { getMaterial } from '../materials/store';
+import { resolveRoute } from '../llm/resolver';
+import type { LLMProvider } from '../llm/types';
+import { ContractDraftError, draftBookContract } from '../books/contract-draft';
 import { HttpError } from './errors';
 import { parseMaterialFieldPatch } from './material-patch';
 import { parseBody, parseId, parseQueryInt, readJson } from './validate';
@@ -56,10 +59,34 @@ export function requireBook(db: DB, id: number, rawId: string): BookRecord {
   return book;
 }
 
-/** 设置与素材之外的第三组路由：书架（书 CRUD）+ 书内素材引用（引用/覆写/移除） */
-export function booksRoutes(deps: { db: DB }) {
-  const { db } = deps;
+/** 契约起草请求：idea 必填（一句话核心想法），title/genre 为已有草稿参考 */
+const contractDraftSchema = z
+  .object({
+    idea: z.string().trim().min(1, '核心想法不能为空').max(500, '核心想法过长（上限 500 字）'),
+    title: z.string().trim().max(200, '书名过长').optional(),
+    genre: z.string().trim().max(100, '题材过长').optional(),
+  })
+  .strict();
+
+/** 设置与素材之外的第三组路由：书架（书 CRUD）+ 书内素材引用（引用/覆写/移除）+ 契约 AI 起草（#135） */
+export function booksRoutes(deps: { db: DB; llm: LLMProvider }) {
+  const { db, llm } = deps;
   const app = new Hono();
+
+  // 契约 AI 起草（issue #135）：无状态单草案，作者确认/修改后经 POST /books 落库；
+  // 路由未配置 → 409（文案与 RouteNotConfiguredError 同口径），LLM 产出不合法 → 502
+  app.post('/books/contract-draft', async (c) => {
+    const input = parseBody(contractDraftSchema, await readJson(c));
+    if (!resolveRoute(db, 'outline')) {
+      throw new HttpError(409, '任务「outline」尚未配置可用的模型路由（缺供应商或已停用）');
+    }
+    try {
+      return c.json(await draftBookContract(llm, input));
+    } catch (cause) {
+      if (cause instanceof ContractDraftError) throw new HttpError(502, cause.message);
+      throw cause;
+    }
+  });
 
   app.get('/books', (c) => {
     return c.json(
