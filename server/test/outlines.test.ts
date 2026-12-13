@@ -597,3 +597,72 @@ it('卷定位：首卷注入开局责任行；非首卷 isFinal 注入大结局�
   expect(prompt).toContain('这是全书第一卷');
   expect(prompt).not.toContain('这是全书大结局卷');
 });
+
+// ---------- 伏笔账本注入卷方案（#151） ----------
+
+it('卷方案注入伏笔账本：只含未回收（planted/progressing），resolved 不入账；isFinal 时附回收要求', async () => {
+  const llm = new FakeLLM({
+    respond: {
+      outline: {
+        content: '{"options":[{"title":"甲","summary":"弧线甲。","chapterCount":20},{"title":"乙","summary":"弧线乙。","chapterCount":22},{"title":"丙","summary":"弧线丙。","chapterCount":26}]}',
+        model: 'm',
+      },
+    },
+  });
+  const env = createTestApp(llm);
+  await configureRoute(env.request, 'outline');
+  const book = await seedBook(env.request);
+  // 账本：planted + progressing + resolved（resolved 不入账；创建 schema 严格，evidence 必填）
+  await env.request.post(`/api/books/${book.id}/facts/foreshadows`, {
+    title: '祖传玉佩', content: '玉佩内藏前朝秘诏。', plantedChapter: 3, targetChapter: 30, evidence: '第3章玉佩发光',
+  });
+  await env.request.post(`/api/books/${book.id}/facts/foreshadows`, {
+    title: '哑仆身世', content: '哑仆原是旧部。', plantedChapter: 5, targetChapter: 40, evidence: '第5章哑仆凝视主帅',
+  });
+  await env.request.post(`/api/books/${book.id}/facts/foreshadows`, {
+    title: '祖传玉佩', content: '玉佩内藏前朝秘诏。', plantedChapter: 3, targetChapter: 30, evidence: '第3章玉佩发光',
+  });
+  await env.request.post(`/api/books/${book.id}/facts/foreshadows`, {
+    title: '哑仆身世', content: '哑仆原是旧部。', plantedChapter: 5, targetChapter: 40, evidence: '第5章哑仆凝视主帅',
+  });
+  const resolved = (
+    await env.request.post(`/api/books/${book.id}/facts/foreshadows`, {
+      title: '已收伏笔', content: '早期小伏笔。', plantedChapter: 1, targetChapter: 2, evidence: '第1章酒馆传闻',
+    })
+  ).body;
+  await env.request.post(`/api/books/${book.id}/facts/foreshadows/${resolved.id}/status`, { status: 'resolved' });
+
+  // 中段卷：账本注入但无回收要求行
+  await env.request.post(`/api/books/${book.id}/outlines/volumes`, { title: '第一卷', summary: '开局' });
+  await env.request.post(`/api/books/${book.id}/outlines/volume-proposals`, { useRefSkeleton: false, isFinal: false });
+  let user = llm.calls.at(-1)!.req.messages[1]!.content;
+  expect(user).toContain('【伏笔账本】');
+  expect(user).toContain('祖传玉佩');
+  expect(user).toContain('哑仆身世');
+  expect(user).not.toContain('已收伏笔');
+  expect(user).not.toContain('伏笔回收要求');
+
+  // 大结局卷：附加回收要求行
+  await env.request.post(`/api/books/${book.id}/outlines/volume-proposals`, { useRefSkeleton: false, isFinal: true });
+  user = llm.calls.at(-1)!.req.messages[1]!.content;
+  expect(user).toContain('伏笔回收要求');
+  expect(user).toContain('逐一写明');
+});
+
+it('卷方案：无未回收伏笔时无账本行；isFinal 也不出回收要求（#151）', async () => {
+  const llm = new FakeLLM({
+    respond: {
+      outline: {
+        content: '{"options":[{"title":"甲","summary":"弧线甲。","chapterCount":20},{"title":"乙","summary":"弧线乙。","chapterCount":22},{"title":"丙","summary":"弧线丙。","chapterCount":26}]}',
+        model: 'm',
+      },
+    },
+  });
+  const env = createTestApp(llm);
+  await configureRoute(env.request, 'outline');
+  const book = await seedBook(env.request);
+  await env.request.post(`/api/books/${book.id}/outlines/volume-proposals`, { useRefSkeleton: false, isFinal: true });
+  const user = llm.calls.at(-1)!.req.messages[1]!.content;
+  expect(user).not.toContain('【伏笔账本】');
+  expect(user).not.toContain('伏笔回收要求');
+});

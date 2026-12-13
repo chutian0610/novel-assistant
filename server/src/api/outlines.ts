@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { getLatestSkeletonReference } from '../books/store';
+import { FORESHADOW_STATUS_LABELS, listForeshadows } from '../facts/store';
 import { requireBook } from './books';
 import type { DB } from '../db/open';
 import { resolveRoute } from '../llm/resolver';
@@ -52,6 +53,21 @@ function mapOutlineError(cause: unknown): unknown {
 
 /** 卷方案参照骨骼的文本截断上限（骨骼为紧凑结构文本，远小于该预算） */
 const SKELETON_REF_MAX_CHARS = 4_000;
+/** 伏笔账本单条内容截断（账本行只需让模型知道伏笔是什么，细节在正文） */
+const FORESHADOW_SNIPPET_CHARS = 60;
+
+/** 未回收伏笔账本行（planted/progressing）：无未回收返回 undefined（#151） */
+function foreshadowLedgerLine(db: DB, bookId: number): string | undefined {
+  const unresolved = listForeshadows(db, bookId).filter((f) => f.status === 'planted' || f.status === 'progressing');
+  if (unresolved.length === 0) return undefined;
+  const items = unresolved
+    .map(
+      (f) =>
+        `- ${f.title}（${FORESHADOW_STATUS_LABELS[f.status]}，埋设第${f.plantedChapter}章，目标第${f.targetChapter}章）：${f.content.slice(0, FORESHADOW_SNIPPET_CHARS)}`
+    )
+    .join('\n');
+  return `【伏笔账本】\n${items}`;
+}
 
 /** 参照骨骼文本：本书引用的最新 skeleton 生效视图（含覆写）正文 + payload 结构字段；开关关/无引用返回 undefined */
 function skeletonRefText(db: DB, bookId: number, useRefSkeleton: boolean): string | undefined {
@@ -104,7 +120,16 @@ export function outlinesRoutes(deps: { db: DB; llm: LLMProvider }) {
         summary: volume.summary,
         chapterCount: volume.chapters.length,
       }));
-      return c.json(await proposeVolumes(llm, { book, existingVolumes, isFinal, skeletonText: skeletonRefText(db, bookId, useRefSkeleton), hint }));
+      return c.json(
+        await proposeVolumes(llm, {
+          book,
+          existingVolumes,
+          isFinal,
+          foreshadowLedger: foreshadowLedgerLine(db, bookId),
+          skeletonText: skeletonRefText(db, bookId, useRefSkeleton),
+          hint,
+        })
+      );
     } catch (cause) {
       throw mapOutlineError(cause);
     }
