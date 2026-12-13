@@ -350,7 +350,7 @@ onUnmounted(() => {
               class="btn"
               type="button"
               :disabled="skeletonBusy"
-              title="全书均匀采样（最多 60 章）提炼结构骨架——超长书后半部分不丢失"
+              title="已抽取章用抽取条目、未抽取章按开头片段等距采样（上限 60 章）提炼结构骨架——条目覆盖全部已抽章，不丢后半部分"
               @click="extractSkeleton"
             >
               {{ skeletonBusy ? '提取中……' : '提取全书骨骼' }}
