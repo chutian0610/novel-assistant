@@ -440,12 +440,12 @@ async function executeSemanticFixRound(
   if (!resolveRoute(db, 'draft')) throw new RouteNotConfiguredError('draft');
 
   let content = draft;
-  // 从后往前替换：段 span 基于当前内容定位，前面的段不受影响
+  // 逐条重写：每轮对当前内容重新 indexOf 定位（前一条替换改变长度，顺序无关紧要）
   for (const conflict of [...conflicts].reverse()) {
     const start = content.indexOf(conflict.quote);
     if (conflict.quote === '' || start === -1) continue; // 定位失败跳过，下轮进挂起
     const end = start + conflict.quote.length;
-    // 前后各取 2 句上下文：与人工定向重写同口径
+    // 前后各取 2 句上下文：与检测修复轮的重写路径同口径（人工语义项重写因 quote 即段落，无前后文）
     const before = contextBefore(content, start);
     const after = contextAfter(content, end);
     const problemText = conflict.factHint

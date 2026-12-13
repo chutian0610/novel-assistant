@@ -218,9 +218,10 @@ async function confirmFact(applyUpdates: boolean) {
     lastAction.value =
       result.run?.status === 'done' ? `第 ${modal.item.idx} 章已过闸并提交${suffix}` : `第 ${modal.item.idx} 章复检中${suffix}`;
   } catch (cause) {
-    // 关闭模态让错误落在页面级提示上：modal-overlay 全屏遮罩会挡住页面级 actionError
+    // 关闭模态让错误落在页面级提示上：modal-overlay 全屏遮罩会挡住页面级 actionError；
+    // 服务端先落库再续跑——失败时事实行可能已更新，提示作者去事实面板核对
     factModal.value = null;
-    actionError.value = errorMessage(cause);
+    actionError.value = `${errorMessage(cause)}（注意：修正提案可能已部分落库，请到事实面板核对后再继续。）`;
   } finally {
     factActing.value = false;
   }
@@ -424,7 +425,7 @@ onMounted(load);
             </p>
             <ul class="suspension-evidence">
               <li v-for="entry in factModal.preview.entries" :key="`${entry.table}#${entry.id}`">
-                【{{ FACT_TABLE_LABELS[entry.table] }}】{{ entry.title }}
+                【{{ FACT_TABLE_LABELS[entry.table] }}】{{ entry.title }} · 第{{ entry.chapter }}章
                 <div class="muted small">原：{{ entry.before }}</div>
                 <div>新：{{ entry.after }}</div>
                 <div v-if="entry.afterEvidence" class="muted small">证据：{{ entry.afterEvidence }}</div>

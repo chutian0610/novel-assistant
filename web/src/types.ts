@@ -766,6 +766,8 @@ export interface FactResolutionPreviewEntry {
   table: 'state' | 'relation' | 'timeline' | 'foreshadow';
   id: number;
   title: string;
+  /** 事实成立章（伏笔为埋设章）：作者据此分辨改的是现行行还是历史行 */
+  chapter: number;
   before: string;
   beforeEvidence: string;
   after: string;

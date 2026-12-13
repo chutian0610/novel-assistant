@@ -1,9 +1,5 @@
 import type { DB } from '../db/open';
 import {
-  listCharacterRelations,
-  listCharacterStates,
-  listForeshadows,
-  listTimelineEvents,
   updateCharacterRelation,
   updateCharacterState,
   updateForeshadow,
@@ -13,6 +9,7 @@ import {
   type ForeshadowRecord,
   type TimelineEventRecord,
 } from './store';
+import { buildFactSnapshot } from './snapshot';
 import { RouteNotConfiguredError } from '../llm/routed';
 import { resolveRoute } from '../llm/resolver';
 import { parseLooseJson } from '../llm/parse';
@@ -40,6 +37,8 @@ export interface FactResolutionPreviewEntry {
   table: FactUpdateProposal['table'];
   id: number;
   title: string;
+  /** 事实成立章（伏笔为埋设章）：预览可见性——作者据此分辨改的是现行行还是历史行 */
+  chapter: number;
   before: string;
   beforeEvidence: string;
   after: string;
@@ -59,7 +58,7 @@ export class FactResolutionParseError extends Error {
   }
 }
 
-const PROPOSE_SYSTEM_PROMPT = `你是小说事实管理员。作者已裁决：正文为准，事实库需要向正文看齐。依据给定的【矛盾】【相关正文片段】与【事实库现况】，提出需要修正的事实行。
+const PROPOSE_SYSTEM_PROMPT = `你是小说事实管理员。作者已裁决：正文为准，事实库需要向正文看齐。依据给定的【矛盾】【相关正文片段】与【事实库现况（各行均为现行有效行，带成立章号）】，提出需要修正的事实行。
 只输出 JSON，不要输出任何其他文字。格式：
 {"rationale":"一句话说明修正思路","updates":[{"table":"state|relation|timeline|foreshadow","id":事实行id,"content":"修正后的事实内容","evidence":"正文中支持新内容的原句或片段"}]}
 要求：
@@ -67,30 +66,32 @@ const PROPOSE_SYSTEM_PROMPT = `你是小说事实管理员。作者已裁决：�
 - content 是修正后的完整事实描述；evidence 必须是正文中出现的原句或片段。
 - id 必须来自【事实库现况】中列出的行。`;
 
-/** 修正事实提案：对照矛盾与事实库现况，产出待确认的修正预览（extract 路由） */
+/** 修正事实提案：对照矛盾与事实库现况（与语义核查同源的「截至目标章」快照，#163 review P1-1），
+ *  产出待确认的修正预览（extract 路由） */
 export async function proposeFactResolution(
   db: DB,
   llm: LLMProvider,
   bookId: number,
+  idx: number,
   input: { quote: string; explanation: string; factHint: string; draft: string }
 ): Promise<FactResolutionPreview> {
   if (!resolveRoute(db, 'extract')) throw new RouteNotConfiguredError('extract');
   const result = await llm.complete('extract', {
-    messages: buildProposeMessages(db, bookId, input),
+    messages: buildProposeMessages(db, bookId, idx, input),
     temperature: 0.2,
     maxTokens: STRUCTURED_MAX_TOKENS,
   });
-  return parseProposal(result.content, db, bookId);
+  return parseProposal(result.content, db, bookId, idx);
 }
 
-export function parseProposal(content: string, db: DB, bookId: number): FactResolutionPreview {
+export function parseProposal(content: string, db: DB, bookId: number, upToChapter?: number): FactResolutionPreview {
   const parsed = parseLooseJson(content);
   if (!parsed || typeof parsed !== 'object') {
     throw new FactResolutionParseError(`LLM 修正提案不是合法的 JSON：${content.slice(0, 80)}`);
   }
   const rationale = typeof parsed.rationale === 'string' ? parsed.rationale.trim() : '';
   const rawUpdates = Array.isArray(parsed.updates) ? parsed.updates : [];
-  const lookups = buildLookups(db, bookId);
+  const lookups = buildLookups(db, bookId, upToChapter);
   const entries: FactResolutionPreviewEntry[] = [];
   for (const raw of rawUpdates.slice(0, 20)) {
     if (!raw || typeof raw !== 'object') continue;
@@ -107,6 +108,7 @@ export function parseProposal(content: string, db: DB, bookId: number): FactReso
       table,
       id,
       title: existing.title,
+      chapter: existing.chapter,
       before: existing.content,
       beforeEvidence: existing.evidence,
       after,
@@ -117,9 +119,9 @@ export function parseProposal(content: string, db: DB, bookId: number): FactReso
 }
 
 /** 预览确认后落库：单事务（防部分更新），逐条校验目标行存在（防陈旧提案），逐表更新 content/evidence（关系为 relation 字段） */
-export function applyFactResolution(db: DB, bookId: number, updates: FactUpdateProposal[]): number {
+export function applyFactResolution(db: DB, bookId: number, updates: FactUpdateProposal[], upToChapter?: number): number {
   const apply = db.transaction(() => {
-    const lookups = buildLookups(db, bookId);
+    const lookups = buildLookups(db, bookId, upToChapter);
     let applied = 0;
     for (const update of updates) {
       const existing = lookups.findRow(update.table, update.id);
@@ -152,9 +154,11 @@ interface FactRowView {
   chapter: number;
 }
 
-function buildLookups(db: DB, bookId: number) {
+/** 事实行现况：与语义核查同源的事实快照（latest-wins/截至目标章/未回收伏笔），upToChapter 缺省取全库 */
+function buildLookups(db: DB, bookId: number, upToChapter?: number) {
+  const snapshot = buildFactSnapshot(db, bookId, upToChapter);
   const rows: FactRowView[] = [
-    ...listCharacterStates(db, bookId).map(
+    ...snapshot.states.map(
       (state: CharacterStateRecord): FactRowView => ({
         table: 'state',
         id: state.id,
@@ -164,7 +168,7 @@ function buildLookups(db: DB, bookId: number) {
         chapter: state.chapter,
       })
     ),
-    ...listCharacterRelations(db, bookId).map(
+    ...snapshot.relations.map(
       (relation: CharacterRelationRecord): FactRowView => ({
         table: 'relation',
         id: relation.id,
@@ -174,7 +178,7 @@ function buildLookups(db: DB, bookId: number) {
         chapter: relation.chapter,
       })
     ),
-    ...listTimelineEvents(db, bookId).map(
+    ...snapshot.events.map(
       (event: TimelineEventRecord): FactRowView => ({
         table: 'timeline',
         id: event.id,
@@ -184,7 +188,7 @@ function buildLookups(db: DB, bookId: number) {
         chapter: event.chapter,
       })
     ),
-    ...listForeshadows(db, bookId).map(
+    ...snapshot.foreshadows.map(
       (item: ForeshadowRecord): FactRowView => ({
         table: 'foreshadow',
         id: item.id,
@@ -207,9 +211,10 @@ function buildLookups(db: DB, bookId: number) {
 function buildProposeMessages(
   db: DB,
   bookId: number,
+  idx: number,
   input: { quote: string; explanation: string; factHint: string; draft: string }
 ): ChatMessage[] {
-  const rows = buildLookups(db, bookId).rows;
+  const rows = buildLookups(db, bookId, idx).rows;
   const sections = [
     `【矛盾】${input.explanation}${input.factHint ? `\n相关事实：${input.factHint}` : ''}`,
     `【相关正文片段】${input.quote}`,

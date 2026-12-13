@@ -106,7 +106,7 @@ export function suspensionsRoutes(deps: { db: DB; llm: LLMProvider }) {
     const draft = getRun(db, bookId, idx)?.draftContent ?? null;
     if (draft === null) throw new HttpError(409, '正文草稿缺失（断点状态不一致），无法生成修正提案');
     try {
-      const preview = await proposeFactResolution(db, llm, bookId, {
+      const preview = await proposeFactResolution(db, llm, bookId, idx, {
         quote: item.detail.quote ?? '',
         explanation: item.reason,
         factHint: item.detail.factHint ?? '',
@@ -130,7 +130,7 @@ export function suspensionsRoutes(deps: { db: DB; llm: LLMProvider }) {
       // 再走裁决续跑——复检看到的就是修正后的事实库。提案落库仅对语义项开放（与预览同口径）。
       if (resolution === 'fact' && factUpdates && factUpdates.length > 0) {
         if (item.source !== 'semantic') throw new HttpError(409, '事实行修正仅适用于事实矛盾（semantic）挂起项');
-        applyFactResolution(db, bookId, factUpdates);
+        applyFactResolution(db, bookId, factUpdates, idx);
       }
       await resolveFromSuspension(db, llm, bookId, idx, item, resolution);
       return c.json(toActionResult(db, bookId, idx));

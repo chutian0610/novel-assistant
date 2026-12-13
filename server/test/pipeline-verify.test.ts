@@ -628,3 +628,41 @@ it('作者裁决后续跑不触发自动修复轮：已存在语义项即跳过�
   expect(resolve.body.chapter.content).toBe(PASS_TEXT); // 正文未被自动轮改写
   expect(llm.calls.filter((call) => call.task === 'draft')).toHaveLength(draftCallsBefore); // 零新增 draft 调用
 });
+
+it('quote 定位失败的冲突跳过自动重写，直接进挂起队列（#165 review 边界）', async () => {
+  const llm = new FakeLLM({
+    respond: {
+      draft: draftResult(PASS_TEXT),
+      verify: semanticResult([{ quote: '这句引文根本不在正文里', explanation: '定位不到的矛盾', factHint: '' }]),
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+
+  const res = await generate(env, bookId);
+  expect(res.status).toBe(200);
+  // 定位失败 → 自动轮跳过重写（轮次被消耗）→ 冲突照常建项挂起等人工
+  expect(res.body.run).toMatchObject({ status: 'suspended', semanticFixRounds: 1 });
+  expect(llm.calls.filter((call) => call.task === 'draft')).toHaveLength(1); // 无重写调用
+  const items = await pendingSuspensions(env, bookId);
+  expect(items).toHaveLength(1);
+});
+
+it('修事实预览：extract 路由未配置返回 409 且无副作用（#165 review 边界）', async () => {
+  const llm = new FakeLLM({
+    respond: {
+      draft: draftResult(PASS_TEXT),
+      verify: semanticResult([{ quote: SEM_QUOTE_OLD, explanation: '矛盾', factHint: '', confidence: 'high' }]),
+    },
+    respondSequence: { draft: [draftResult(PASS_TEXT), draftResult(SEM_QUOTE_OLD)] },
+    // 不配置 extract 路由
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+  await generate(env, bookId);
+  const [item] = await pendingSuspensions(env, bookId);
+
+  const res = await env.request.post(`/api/books/${bookId}/chapters/1/suspensions/${item.id}/resolve-fact-preview`, {});
+  expect(res.status).toBe(409);
+  // 事实库未被写入任何提案行（预览只读）
+  const states = env.db.prepare('SELECT COUNT(*) AS count FROM character_states').get();
+  expect(states.count).toBe(1); // 仅 seedPipelineBook 的种子行
+});
