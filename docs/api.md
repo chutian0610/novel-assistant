@@ -43,6 +43,7 @@
 | GET | `/api/settings/routes` | 6 类任务路由表（含联查出的生效模型） |
 | PUT | `/api/settings/routes/:task` | 更新某任务的供应商/模型覆写/启停 |
 | POST | `/api/settings/provider-models` | 拉取供应商可用模型列表（GET {baseUrl}/models 的后端代理，#96） |
+| POST | `/api/settings/provider-test` | 供应商级连通探测（表单当前值打 chat/embeddings 探针，#98；失败仍返回 200 + ok:false） |
 | POST | `/api/settings/routes/:task/test` | 路由连通性探测（embed 任务打 /embeddings 探针） |
 | GET | `/api/settings/pipeline` | 读章节管线预设（模式、连跑上限、检索参数等） |
 | PUT | `/api/settings/pipeline` | 更新管线预设 |

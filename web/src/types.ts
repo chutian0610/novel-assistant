@@ -63,6 +63,16 @@ export interface RouteTestResult {
   error?: string;
 }
 
+/** 供应商级连通检测结果（#98）：provider 恒为 null（探测的是表单值而非已保存的供应商），其余同 RouteTestResult 语义 */
+export interface ProviderTestResult {
+  ok: boolean;
+  latencyMs: number;
+  provider: null;
+  model: string | null;
+  baseUrl: string | null;
+  error?: string;
+}
+
 // 素材四类：与 server/src/materials/store.ts 为镜像副本，增删类型须两处同步
 export type MaterialType = 'setting' | 'trope' | 'style' | 'skeleton';
 

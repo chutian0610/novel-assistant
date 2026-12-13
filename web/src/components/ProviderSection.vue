@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
 import { api, errorMessage } from '../api';
-import { PROVIDER_KIND_LABELS, type Provider, type ProviderKind } from '../types';
+import { PROVIDER_KIND_LABELS, type Provider, type ProviderKind, type ProviderTestResult } from '../types';
 import ConfirmDialog from './ConfirmDialog.vue';
 import { useConfirm } from '../composables/useModal';
 
@@ -47,6 +47,53 @@ const fetchButtonLabel = computed(() => {
   return fetchedModels.value && !manualModel.value ? '重新拉取' : '拉取模型列表';
 });
 
+// 供应商级连通检测（#98）：表单当前值直接打探针，保存前即可验证
+const testingConn = ref(false);
+const connResult = ref<ProviderTestResult | null>(null);
+
+// baseUrl/apiKey/model/kind 任一变更后旧检测结果作废（kind 决定探针端点，也须作废）
+watch(
+  () => [form.baseUrl, form.apiKey, form.model, form.kind],
+  () => {
+    connResult.value = null;
+  }
+);
+
+async function testConnection() {
+  // 竞态守卫（同 fetchModels）：await 期间表单可继续编辑；快照含 kind（决定探针端点），
+  // 并要求表单本身未切换（openCreate/openEdit 会重置 connResult 但挡不住在途响应回填到另一个供应商的表单）
+  const snapshot = {
+    visible: formVisible.value,
+    editingId: editingId.value,
+    baseUrl: form.baseUrl,
+    apiKey: form.apiKey,
+    model: form.model.trim(),
+    kind: form.kind,
+  };
+  const stale = () =>
+    formVisible.value !== snapshot.visible ||
+    editingId.value !== snapshot.editingId ||
+    form.baseUrl !== snapshot.baseUrl ||
+    form.apiKey !== snapshot.apiKey ||
+    form.model.trim() !== snapshot.model ||
+    form.kind !== snapshot.kind;
+  testingConn.value = true;
+  connResult.value = null;
+  try {
+    const res = await api.post<ProviderTestResult>('/api/settings/provider-test', {
+      baseUrl: snapshot.baseUrl,
+      apiKey: snapshot.apiKey,
+      model: snapshot.model,
+      kind: snapshot.kind,
+    });
+    if (!stale()) connResult.value = res;
+  } catch (cause) {
+    if (!stale()) connResult.value = { ok: false, latencyMs: 0, provider: null, model: snapshot.model, baseUrl: snapshot.baseUrl, error: errorMessage(cause) };
+  } finally {
+    testingConn.value = false;
+  }
+}
+
 async function fetchModels() {
   // 竞态守卫：await 期间表单可继续编辑，响应回来时若表单值已变则丢弃旧结果（#97 审查）
   const reqBaseUrl = form.baseUrl;
@@ -76,6 +123,7 @@ function openCreate() {
   fetchedModels.value = null;
   fetchModelError.value = null;
   manualModel.value = false;
+  connResult.value = null;
   formVisible.value = true;
 }
 
@@ -93,6 +141,7 @@ function openEdit(provider: Provider) {
   fetchedModels.value = null;
   fetchModelError.value = null;
   manualModel.value = false;
+  connResult.value = null;
   formVisible.value = true;
 }
 
@@ -170,11 +219,23 @@ async function remove(provider: Provider) {
             <button class="btn btn-ghost" type="button" :disabled="fetchingModels || form.baseUrl === ''" @click="fetchModels">
               {{ fetchButtonLabel }}
             </button>
+            <button
+              class="btn btn-ghost"
+              type="button"
+              :disabled="testingConn || form.baseUrl === '' || form.model.trim() === ''"
+              title="用表单当前的 Base URL / API Key / 模型发起最小探测（对话类型打 /chat/completions，向量化类型打 /embeddings）"
+              @click="testConnection"
+            >
+              {{ testingConn ? '测试中……' : '测试连接' }}
+            </button>
             <button v-if="fetchedModels" class="btn btn-ghost" type="button" @click="manualModel = !manualModel">
               {{ manualModel ? '选择列表' : '手动输入' }}
             </button>
           </div>
           <span v-if="fetchModelError" class="error-text small">拉取失败：{{ fetchModelError }}，可改手动输入</span>
+          <span v-if="connResult" :class="connResult.ok ? 'ok-text small' : 'error-text small'">
+            {{ connResult.ok ? `连通成功 · ${connResult.latencyMs}ms` : `连通失败：${connResult.error ?? '未知错误'}` }}
+          </span>
         </label>
         <label class="checkbox-label"><input v-model="form.enabled" type="checkbox" /> 启用该供应商</label>
       </div>

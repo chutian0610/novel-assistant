@@ -135,8 +135,8 @@ it('DELETE 删除供应商；引用它的路由被自动置空', async () => {
 
 // ---------- 模型列表拉取（#96 供应商模型下拉） ----------
 
-/** 测试内起 canned /models 服务（真 HTTP，非 mock——测试范式）：响应状态码/体由用例指定 */
-async function startModelListServer(
+/** 测试内起 canned 上游服务（真 HTTP，非 mock——测试范式）：响应状态码/体由用例指定 */
+async function startCannedUpstream(
   handler: (req: IncomingMessage, res: ServerResponse) => void
 ): Promise<{ url: string; close: () => Promise<void> }> {
   const server = http.createServer(handler);
@@ -160,7 +160,7 @@ it('provider-models 缺 baseUrl 或 URL 非法返回 400', async () => {
 
 it('provider-models 200 成功路径：去重保序返回模型列表', async () => {
   const { request } = createTestApp();
-  const upstream = await startModelListServer((_req, res) => {
+  const upstream = await startCannedUpstream((_req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ object: 'list', data: [{ id: 'bge-m3' }, { id: 'qwen3' }, { id: 'bge-m3' }] }));
   });
@@ -184,7 +184,7 @@ it('provider-models 上游各异常形态均映射 502 且带可读原因', asyn
     { name: '上游 5xx', status: 500, body: 'internal error', expect: 'HTTP 500' },
   ];
   for (const tc of cases) {
-    const upstream = await startModelListServer((_req, res) => {
+    const upstream = await startCannedUpstream((_req, res) => {
       res.writeHead(tc.status ?? 200, { 'content-type': 'application/json' });
       res.end(tc.body);
     });
@@ -204,4 +204,97 @@ it('provider-models 上游不可达返回 502 且带可读原因', async () => {
   const res = await request.post('/api/settings/provider-models', { baseUrl: 'http://127.0.0.1:1/v1' });
   expect(res.status).toBe(502);
   expect(res.body.error).toContain('无法连接模型列表服务');
+});
+
+// ---------- 供应商级连通检测（#98） ----------
+
+it('provider-test 缺模型 / 非法 kind / 非法 URL 返回 400', async () => {
+  const { request } = createTestApp();
+  const missingModel = await request.post('/api/settings/provider-test', {
+    baseUrl: 'http://api.example.com/v1',
+    kind: 'chat',
+  });
+  expect(missingModel.status).toBe(400);
+
+  const badKind = await request.post('/api/settings/provider-test', {
+    baseUrl: 'http://api.example.com/v1',
+    model: 'm',
+    kind: 'embeddingx',
+  });
+  expect(badKind.status).toBe(400);
+
+  const badUrl = await request.post('/api/settings/provider-test', { baseUrl: 'ftp://x', model: 'm', kind: 'chat' });
+  expect(badUrl.status).toBe(400);
+  expect(badUrl.body.error).toContain('Base URL');
+});
+
+it('provider-test 上游不可达：200 + ok:false + 可读原因（chat 探针）', async () => {
+  const { request } = createTestApp();
+  // 环回 + 未监听端口：所有 fetch 实现下都立即 ECONNREFUSED（确定性）
+  const res = await request.post('/api/settings/provider-test', {
+    baseUrl: 'http://127.0.0.1:1/v1',
+    model: 'm',
+    kind: 'chat',
+  });
+  expect(res.status).toBe(200);
+  expect(res.body.ok).toBe(false);
+  expect(res.body.error).toContain('无法连接 LLM 服务');
+});
+
+it('provider-test chat 探针成功：ok:true + 延迟', async () => {
+  const { request } = createTestApp();
+  const upstream = await startCannedUpstream((req, res) => {
+    if (!req.url?.endsWith('/chat/completions')) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'pong' } }], model: 'm1' }));
+  });
+  try {
+    const res = await request.post('/api/settings/provider-test', {
+      baseUrl: upstream.url,
+      model: 'm1',
+      kind: 'chat',
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(true);
+    expect(res.body.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(res.body.model).toBe('m1');
+  } finally {
+    await upstream.close();
+  }
+});
+
+it('provider-test embedding 探针成功 + 鉴权失败均如实上报', async () => {
+  const { request } = createTestApp();
+  const upstream = await startCannedUpstream((req, res) => {
+    if (req.url?.endsWith('/embeddings')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ embedding: [0.1, 0.2] }], model: 'e1' }));
+      return;
+    }
+    res.writeHead(401, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'bad key' }));
+  });
+  try {
+    const okRes = await request.post('/api/settings/provider-test', {
+      baseUrl: upstream.url,
+      model: 'e1',
+      kind: 'embedding',
+    });
+    expect(okRes.status).toBe(200);
+    expect(okRes.body.ok).toBe(true);
+
+    const badRes = await request.post('/api/settings/provider-test', {
+      baseUrl: upstream.url,
+      model: 'm1',
+      kind: 'chat',
+    });
+    expect(badRes.status).toBe(200);
+    expect(badRes.body.ok).toBe(false);
+    expect(badRes.body.error).toContain('HTTP 401');
+  } finally {
+    await upstream.close();
+  }
 });
