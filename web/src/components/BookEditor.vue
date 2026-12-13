@@ -22,6 +22,8 @@ const form = reactive({
   /** 全书卷规划（#153）：规划卷数（空 = 未规划）与主线弧文本 */
   plannedVolumes: props.book?.plannedVolumes != null ? String(props.book.plannedVolumes) : '',
   arcPlan: props.book?.arcPlan ?? '',
+  /** 目标章长（#169）：单章篇幅约定（空 = 默认 3000） */
+  targetChapterLength: props.book?.targetChapterLength != null ? String(props.book.targetChapterLength) : '',
 });
 
 const saving = ref(false);
@@ -47,6 +49,7 @@ async function draftContract() {
     form.genre = draft.genre;
     form.tone = draft.tone;
     form.promise = draft.promise;
+    form.targetChapterLength = draft.targetChapterLength != null ? String(draft.targetChapterLength) : '';
   } catch (cause) {
     error.value = errorMessage(cause);
   } finally {
@@ -64,6 +67,9 @@ async function submit() {
   // 规划卷数输入框 type=number：v-model 赋值数字（用户触碰后）或字符串（初始化）——统一转字符串再判空
   const rawPlanned = typeof form.plannedVolumes === 'number' ? String(form.plannedVolumes) : form.plannedVolumes;
   const plannedVolumes = rawPlanned === null || rawPlanned.trim() === '' ? null : Number(rawPlanned);
+  // 目标章长同口径：type=number 的 v-model 赋值数字或字符串，统一规范化（#155 前车之鉴）
+  const rawTarget = typeof form.targetChapterLength === 'number' ? String(form.targetChapterLength) : form.targetChapterLength;
+  const targetChapterLength = rawTarget === null || rawTarget.trim() === '' ? null : Number(rawTarget);
   const body = {
     title: form.title,
     genre: form.genre.trim(),
@@ -71,6 +77,7 @@ async function submit() {
     promise: form.promise.trim(),
     plannedVolumes,
     arcPlan: form.arcPlan.trim(),
+    targetChapterLength,
   };
   try {
     if (isEdit.value && props.book) {
@@ -135,6 +142,9 @@ async function submit() {
             <input v-model="form.plannedVolumes" class="input" type="number" min="1" placeholder="如：5（留空 = 未规划）" />
           </label>
         </div>
+        <label class="editor-label">目标章长（可选）
+          <input v-model="form.targetChapterLength" class="input" type="number" min="300" max="20000" placeholder="如：3000（留空 = 默认 3000；超出的章节会先被自动压缩）" />
+        </label>
         <label class="editor-label">主线弧（可选）
           <textarea v-model="form.arcPlan" class="input" rows="2" placeholder="贯穿全书的主线冲突与收束思路；生成卷纲/铺排章纲时会作为全书坐标注入"></textarea>
         </label>

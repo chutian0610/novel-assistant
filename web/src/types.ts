@@ -121,6 +121,8 @@ export interface ContractDraftResponse {
   genre: string;
   tone: string;
   promise: string;
+  /** 目标章长（#169）；null = 未生成，落库回退默认 3000 */
+  targetChapterLength: number | null;
   /** 产出草案的生效模型 */
   model: string;
 }
@@ -161,6 +163,8 @@ export interface Book {
   plannedVolumes: number | null;
   /** 主线弧文本 */
   arcPlan: string;
+  /** 目标章长（#169）：单章正文篇幅约定（字）；null = 用默认 3000 */
+  targetChapterLength: number | null;
   materialCount: number;
   createdAt: string;
   updatedAt: string;

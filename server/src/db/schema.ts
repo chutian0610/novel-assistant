@@ -621,4 +621,9 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE pipeline_runs ADD COLUMN semantic_fix_rounds INTEGER NOT NULL DEFAULT 0;
   `,
+  // 章节字数治理（#169）：目标章长（书契约扩展，NULL 回退默认 3000）+ 字数轮独立计数
+  `
+  ALTER TABLE books ADD COLUMN target_chapter_length INTEGER;
+  ALTER TABLE pipeline_runs ADD COLUMN length_fix_rounds INTEGER NOT NULL DEFAULT 0;
+  `,
 ];

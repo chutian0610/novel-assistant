@@ -1,3 +1,4 @@
+import { DEFAULT_TARGET_CHAPTER_LENGTH, getBook } from '../books/store';
 import { getDetectorConfig } from '../detectors/config';
 import {
   analyzeText,
@@ -65,6 +66,14 @@ export const MAX_FIX_ROUNDS = 2;
 /** 语义冲突自动修复轮上限（#165）：首次冲突不挂起，先自动定向重写一轮；仍冲突才进队列。
  *  与检测 MAX_FIX_ROUNDS 独立计数（grill 裁决：语义轮不得挤占检测轮） */
 export const MAX_SEMANTIC_FIX_ROUNDS = 1;
+
+/** 字数压缩轮上限（#169）：正文超目标章长容忍带时先自动压缩一轮；仍超限才建篇幅挂起。
+ *  独立计数；auto 挂机下篇幅挂起不进检测自动放行名单（grill 裁决：停人调章纲） */
+export const MAX_LENGTH_FIX_ROUNDS = 1;
+
+/** 目标章长容忍带（#169 grill 裁决）：0.6×~1.5× 目标字数，双边 */
+const LENGTH_BAND_MIN = 0.6;
+const LENGTH_BAND_MAX = 1.5;
 
 /** 语义冲突清单上限（防 prompt 失控） */
 const MAX_CONFLICTS = 20;
@@ -372,7 +381,7 @@ async function runGate(
       return 'loop';
     }
     const currentRound = listSuspensions(db, bookId, { idx }).filter(
-      (item) => item.source === 'detection' && item.round === run.fixRounds
+      (item) => item.source === 'detection' && item.detail.lengthCheck !== true && item.round === run.fixRounds
     );
     if (currentRound.some((item) => item.status === 'pending')) return 'suspended';
     if (currentRound.length === 0) {
@@ -384,7 +393,10 @@ async function runGate(
         const created = listSuspensions(db, bookId, { idx }).filter(
           (item) => item.source === 'detection' && item.round === run.fixRounds && item.status === 'pending'
         );
-        for (const item of created) {
+        // 篇幅挂起（#169）不进自动放行名单：超长是剧情量问题而非统计误报，auto 挂机也停人
+        const autoIgnorable = created.filter((item) => item.detail.lengthCheck !== true);
+        const lengthPending = created.filter((item) => item.detail.lengthCheck === true);
+        for (const item of autoIgnorable) {
           resolveSuspension(db, bookId, idx, item.id, 'ignore');
           appendVerdictLog(bookId, {
             idx,
@@ -393,6 +405,10 @@ async function runGate(
             reason: item.reason,
             at: new Date().toISOString(),
           });
+        }
+        if (lengthPending.length > 0) {
+          advanceRun(db, bookId, idx, { stage: 'fix', status: 'suspended', attempts: run.attempts, error: null });
+          return 'suspended';
         }
       } else {
         advanceRun(db, bookId, idx, { stage: 'fix', status: 'suspended', attempts: run.attempts, error: null });
@@ -419,7 +435,100 @@ async function runGate(
     advanceRun(db, bookId, idx, { stage: 'fix', status: 'suspended', attempts: run.attempts, error: null });
     return 'suspended';
   }
+
+  // 字数轮（#169）：检测+语义过闸后正文已稳定，才做篇幅约定检查——压缩重写会整体改文，
+  // 先于检测/语义跑会浪费它们的轮次。超限先自动压缩一轮，仍超限建篇幅挂起（auto 不放行）。
+  const draft = run.draftContent ?? '';
+  const target = getBook(db, bookId)?.targetChapterLength ?? DEFAULT_TARGET_CHAPTER_LENGTH;
+  const min = Math.round(target * LENGTH_BAND_MIN);
+  const max = Math.round(target * LENGTH_BAND_MAX);
+  if (draft.length < min || draft.length > max) {
+    if (run.lengthFixRounds < MAX_LENGTH_FIX_ROUNDS) {
+      await executeLengthFixRound(db, llm, bookId, idx, run, { target, min, max });
+      return 'loop';
+    }
+    const pendingLength = listSuspensions(db, bookId, { idx }).some(
+      (item) => item.source === 'detection' && item.detail.lengthCheck === true && item.status === 'pending'
+    );
+    // 人工裁决过（ignore/fact）= 作者接受当前篇幅，不重建（与语义项 decidedQuotes 同语义）
+    const decidedLength = listSuspensions(db, bookId, { idx }).some(
+      (item) => item.detail.lengthCheck === true && item.status === 'resolved' && item.resolution !== 'auto'
+    );
+    if (!pendingLength && !decidedLength) {
+      createSuspension(db, bookId, idx, {
+        source: 'detection',
+        title: '篇幅超出目标区间',
+        reason: `当前 ${draft.length} 字，目标约 ${target} 字（容忍 ${min}~${max} 字）；本章剧情量可能超出单章容量，建议考虑调整章纲颗粒度`,
+        detail: { lengthCheck: true, fullText: true, current: draft.length, target, min, max },
+        round: run.fixRounds,
+      });
+    }
+    advanceRun(db, bookId, idx, { stage: 'fix', status: 'suspended', attempts: run.attempts, error: null });
+    return 'suspended';
+  }
   return 'commit';
+}
+
+/** 压缩重写 system prompt（#169）：整章压缩到目标字数，保关键剧情、不新增情节、不违背事实 */
+const COMPRESSION_SYSTEM_PROMPT = `你是网文修订者。把给定的整章正文压缩到目标字数：
+- 保持本章大纲的关键剧情节点、因果链与章末钩子完整；砍冗余铺陈、合并重复场景、删可有可无的过渡。
+- 不得新增情节，不得违背【事实快照】中的既定事实，保持人物言行的语气与人称连续。
+- 直接输出压缩后的完整正文，不要输出章节标题、序号、说明或任何额外文字。`;
+
+/** 字数压缩轮（#169）：整章压缩到目标章长（区别于统计缺陷修复的「重写」语义——这里是「压缩」）。
+ *  prompt 携带本章章纲、目标字数与事实快照：压缩是保剧情裁字数，模型需要知道哪些是关键节点。
+ *  完成后清双报告退回 verify 复检，lengthFixRounds+1。 */
+async function executeLengthFixRound(
+  db: DB,
+  llm: LLMProvider,
+  bookId: number,
+  idx: number,
+  run: PipelineRunRecord,
+  band: { target: number; min: number; max: number }
+): Promise<void> {
+  const draft = run.draftContent;
+  if (draft === null) throw new Error('draft 产物缺失（断点状态不一致）');
+  if (!resolveRoute(db, 'draft')) throw new RouteNotConfiguredError('draft');
+
+  const outline = run.preparedView?.layers.find((layer) => layer.key === 'outline');
+  const chapterOutlineText = outline?.items.map((item) => item.text).join('；') ?? '';
+  const snapshot = buildFactSnapshot(db, bookId, idx);
+  const factLines: string[] = [];
+  if (snapshot.states.length > 0) factLines.push(`角色运行时：${snapshot.states.map(renderStateLine).join('；')}`);
+  if (snapshot.relations.length > 0) factLines.push(`人物关系：${snapshot.relations.map(renderRelationLine).join('；')}`);
+  if (snapshot.events.length > 0) factLines.push(`时间轴：${snapshot.events.map(renderEventLine).join('；')}`);
+  if (snapshot.foreshadows.length > 0) factLines.push(`伏笔账本：${snapshot.foreshadows.map(renderForeshadowLine).join('；')}`);
+
+  const lines: string[] = [];
+  if (chapterOutlineText !== '') lines.push(`【本章大纲】${chapterOutlineText}`);
+  lines.push(`【目标字数】约 ${band.target} 字（容忍 ${band.min}~${band.max} 字），当前 ${draft.length} 字`);
+  if (factLines.length > 0) lines.push(`【事实快照（不得违背）】\n${factLines.join('\n')}`);
+  lines.push(`【待压缩正文】\n${draft}`);
+
+  const call = () =>
+    llm.complete('draft', {
+      messages: [
+        { role: 'system', content: COMPRESSION_SYSTEM_PROMPT },
+        { role: 'user', content: lines.join('\n\n') },
+      ],
+      temperature: 0.3,
+      maxTokens: STRUCTURED_MAX_TOKENS,
+    });
+  // 空响应重试一次：思考型模型可能把预算耗在思考段（与统计修复轮同口径）
+  let compressed = (await call()).content.trim();
+  if (compressed === '') compressed = (await call()).content.trim();
+  if (compressed === '') throw new Error('LLM 返回的压缩正文为空（含一次重试）');
+
+  advanceRun(db, bookId, idx, {
+    stage: 'verify',
+    status: 'running',
+    attempts: run.attempts + 1,
+    error: null,
+    draftContent: compressed,
+    lengthFixRounds: run.lengthFixRounds + 1,
+    detectionReport: null,
+    semanticReport: null,
+  });
 }
 
 /**

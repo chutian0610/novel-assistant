@@ -131,16 +131,22 @@ it('删除书只删书内引用，全局素材不受影响', async () => {
 
 // ---------- 契约 AI 起草（#135） ----------
 
-it('契约起草：合法 LLM 响应 → 200 返回三字段草案 + model', async () => {
+it('契约起草：合法 LLM 响应 → 200 返回草案字段（含目标章长）+ model', async () => {
   const llm = new FakeLLM({
-    respond: { outline: { content: '{"genre":"东方玄幻","tone":"热血爽文","promise":"主角稳步升级，无虐主，伏笔必回收。"}', model: 'outline-model' } },
+    respond: { outline: { content: '{"genre":"东方玄幻","tone":"热血爽文","promise":"主角稳步升级，无虐主，伏笔必回收。","targetChapterLength":3000}', model: 'outline-model' } },
   });
   const env = createTestApp(llm);
   await configureRoute(env.request, 'outline');
 
   const res = await env.request.post('/api/books/contract-draft', { idea: '重生复仇，步步为营', title: '试剑天下' });
   expect(res.status).toBe(200);
-  expect(res.body).toEqual({ genre: '东方玄幻', tone: '热血爽文', promise: '主角稳步升级，无虐主，伏笔必回收。', model: 'outline-model' });
+  expect(res.body).toEqual({
+    genre: '东方玄幻',
+    tone: '热血爽文',
+    promise: '主角稳步升级，无虐主，伏笔必回收。',
+    targetChapterLength: 3000,
+    model: 'outline-model',
+  });
   // prompt 带上了书名与想法
   expect(llm.calls[0]!.req.messages[1]!.content).toContain('试剑天下');
   expect(llm.calls[0]!.req.messages[1]!.content).toContain('重生复仇');
@@ -167,23 +173,46 @@ it('契约起草校验：idea 缺失/超长 → 400；路由未配置 → 409；
   const missing = await env2.request.post('/api/books/contract-draft', { idea: '重生复仇' });
   expect(missing.status).toBe(502);
   expect(missing.body.error).toContain('缺少');
+
+  // 目标章长：越界值 clamp 到 500-20000；缺失 → null（落库回退默认 3000）
+  const llm3 = new FakeLLM({
+    respond: { outline: { content: '{"genre":"a","tone":"b","promise":"c","targetChapterLength":99999}', model: 'm' } },
+  });
+  const env3 = createTestApp(llm3);
+  await configureRoute(env3.request, 'outline');
+  const clamped = await env3.request.post('/api/books/contract-draft', { idea: 'x' });
+  expect(clamped.body.targetChapterLength).toBe(20000);
+  const llm4 = new FakeLLM({
+    respond: { outline: { content: '{"genre":"a","tone":"b","promise":"c"}', model: 'm' } },
+  });
+  const env4 = createTestApp(llm4);
+  await configureRoute(env4.request, 'outline');
+  expect((await env4.request.post('/api/books/contract-draft', { idea: 'x' })).body.targetChapterLength).toBeNull();
 });
 
 // ---------- 全书卷规划（#153） ----------
 
-it('契约扩展：plannedVolumes/arcPlan 创建与 PATCH 回读；null 清空规划', async () => {
+it('契约扩展：plannedVolumes/arcPlan/targetChapterLength 创建与 PATCH 回读；null 清空', async () => {
   const env = createTestApp();
   const book = await seedBook(env.request);
   const patched = await env.request.patch(`/api/books/${book.id}`, {
     plannedVolumes: 5,
     arcPlan: '三卷崛起一卷收束',
+    targetChapterLength: 3500,
   });
   expect(patched.status).toBe(200);
-  expect(patched.body).toMatchObject({ plannedVolumes: 5, arcPlan: '三卷崛起一卷收束' });
+  expect(patched.body).toMatchObject({ plannedVolumes: 5, arcPlan: '三卷崛起一卷收束', targetChapterLength: 3500 });
 
   // 校验：下限/上限
   expect((await env.request.patch(`/api/books/${book.id}`, { plannedVolumes: 0 })).status).toBe(400);
   expect((await env.request.patch(`/api/books/${book.id}`, { plannedVolumes: 201 })).status).toBe(400);
+  expect((await env.request.patch(`/api/books/${book.id}`, { targetChapterLength: 299 })).status).toBe(400);
+  expect((await env.request.patch(`/api/books/${book.id}`, { targetChapterLength: 20001 })).status).toBe(400);
+
+  // null 清空目标章长（回退默认 3000）
+  const clearedTarget = await env.request.patch(`/api/books/${book.id}`, { targetChapterLength: null });
+  expect(clearedTarget.status).toBe(200);
+  expect(clearedTarget.body.targetChapterLength).toBeNull();
 
   // null 显式清空规划（undefined 语义 = 不动）
   const cleared = await env.request.patch(`/api/books/${book.id}`, { plannedVolumes: null });

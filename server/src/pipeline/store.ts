@@ -70,6 +70,8 @@ export interface PipelineRunRecord {
   fixRounds: number;
   /** 已执行的语义自动修复轮数（#165，语义闸门独立计数） */
   semanticFixRounds: number;
+  /** 已执行的字数压缩轮数（#169，字数轮独立计数） */
+  lengthFixRounds: number;
   /** verify 产物：8 维检测报告（双报告之一；fix 每轮重写后清空待复检） */
   detectionReport: DetectionReport | null;
   /** verify 产物：LLM 语义核查报告（双报告之二） */
@@ -116,6 +118,7 @@ interface RunRow {
   draft_content: string | null;
   fix_rounds: number;
   semantic_fix_rounds: number;
+  length_fix_rounds: number;
   detection_report: string | null;
   semantic_report: string | null;
   extract_error: string | null;
@@ -160,6 +163,7 @@ function toRunRecord(row: RunRow): PipelineRunRecord {
     draftContent: row.draft_content,
     fixRounds: row.fix_rounds,
     semanticFixRounds: row.semantic_fix_rounds,
+    lengthFixRounds: row.length_fix_rounds,
     detectionReport: parseJson(row.detection_report) as DetectionReport | null,
     semanticReport: parseJson(row.semantic_report) as SemanticReport | null,
     extractError: row.extract_error,
@@ -210,6 +214,8 @@ export interface RunStagePatch {
   fixRounds?: number;
   /** 传入则覆写语义自动修复轮数（#165） */
   semanticFixRounds?: number;
+  /** 传入则覆写字数压缩轮数（#169） */
+  lengthFixRounds?: number;
   /** 传入则覆写检测报告（null = 清空待复检） */
   detectionReport?: DetectionReport | null;
   /** 传入则覆写语义核查报告（null = 清空待复检） */
@@ -232,6 +238,7 @@ export function advanceRun(db: DB, bookId: number, idx: number, patch: RunStageP
     patch.draftContent !== undefined ? 'draft_content = ?' : null,
     patch.fixRounds !== undefined ? 'fix_rounds = ?' : null,
     patch.semanticFixRounds !== undefined ? 'semantic_fix_rounds = ?' : null,
+    patch.lengthFixRounds !== undefined ? 'length_fix_rounds = ?' : null,
     patch.detectionReport !== undefined ? 'detection_report = ?' : null,
     patch.semanticReport !== undefined ? 'semantic_report = ?' : null,
     patch.extractError !== undefined ? 'extract_error = ?' : null,
@@ -255,6 +262,9 @@ export function advanceRun(db: DB, bookId: number, idx: number, patch: RunStageP
   }
   if (patch.semanticFixRounds !== undefined) {
     values.push(patch.semanticFixRounds);
+  }
+  if (patch.lengthFixRounds !== undefined) {
+    values.push(patch.lengthFixRounds);
   }
   if (patch.detectionReport !== undefined) {
     values.push(patch.detectionReport === null ? null : JSON.stringify(patch.detectionReport));
@@ -564,6 +574,13 @@ export interface SuspensionDetail {
   factHint?: string;
   /** 语义项：核查置信度（#162；low 不建项，此处恒 high/medium） */
   confidence?: SemanticConfidence;
+  /** 篇幅挂起标记（#169）：true = 篇幅超目标章长（不进 auto-ignore 名单，fullText 整章重写） */
+  lengthCheck?: boolean;
+  /** 篇幅挂起：当前字数 / 目标章长 / 容忍带上下限 */
+  current?: number;
+  target?: number;
+  min?: number;
+  max?: number;
 }
 
 export interface SuspensionRecord {

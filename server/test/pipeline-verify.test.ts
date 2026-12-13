@@ -22,8 +22,13 @@ import {
   seedRelation,
   seedTimelineEvent,
   seedVolume,
+  setConfig,
 } from './helpers';
 import { buildSemanticMessages } from '../src/pipeline/verify';
+
+async function setConfig(request: ReturnType<typeof createTestApp>['request'], patch: { mode?: string; autoRunLimit?: number }) {
+  return request.put('/api/settings/pipeline', patch);
+}
 
 interface SeedOptions {
   draftSequence?: { content: string; model: string }[];
@@ -448,24 +453,31 @@ it('语义核查上下文与 draft 同源快照：章号 + 截至本章说明 + 
 });
 
 it('auto 消除的矛盾回升置信度后重建挂起：auto 不是裁决（#163 review P1-2）', async () => {
-  const QUOTE_B = '三日后，捷报传入京师，皇帝在金銮殿上抚掌大笑，当场赐下蟒袍玉带。';
+  // 与 QUOTE_A 互不重叠的独立句子（嵌套引文会让 quote 定位互相吞并，属夹具缺陷而非产品语义）
+  const QUOTE_B = '他压下这股寒意，声音依旧平稳，逐条吩咐完防务，才允许自己喘一口气。';
+  const CONFLICTS = [
+    { quote: SEM_QUOTE_OLD, explanation: '矛盾 A', factHint: '', confidence: 'high' },
+    { quote: QUOTE_B, explanation: '矛盾 B', factHint: '', confidence: 'high' },
+  ];
   const llm = new FakeLLM({
     respond: {
-      draft: draftResult(PASS_TEXT),
-      verify: semanticResult([
-        { quote: SEM_QUOTE_OLD, explanation: '矛盾 A', factHint: '', confidence: 'high' },
-        { quote: QUOTE_B, explanation: '矛盾 B', factHint: '', confidence: 'high' },
-      ]),
+      draft: draftResult(PASS_TEXT), // 兜底：字数轮的整章压缩产物（落带内）
+      verify: semanticResult(CONFLICTS),
+    },
+    respondSequence: {
+      // 全部段级响应：初始正文 + 语义自动轮对 A/B 的重写 + 人工重写 A 的产物
+      draft: [draftResult(PASS_TEXT), draftResult(SEM_QUOTE_OLD), draftResult('「末将愿往。」'), draftResult(SEM_QUOTE_NEW)],
     },
   });
   const { env, bookId } = await seedPipelineBook(llm);
 
-  // 首轮：两条 high 冲突挂起
+  // 首轮：语义自动轮修不掉 → 两条 high 冲突挂起（#165）
   await generate(env, bookId);
   expect((await pendingSuspensions(env, bookId))).toHaveLength(2);
 
   // 定向重写矛盾 A → 复检冲突集清空：A 以 rewrite 收尾（人工），B 被对账 auto 消除，章节 commit
   llm.script.respondSequence = { verify: [semanticResult([])] };
+  llm.script.respond.verify = semanticResult([]); // 复检兜底干净（含字数轮复检）
   const items = await pendingSuspensions(env, bookId);
   const itemA = items.find((candidate) => (candidate.detail as { quote?: string }).quote === SEM_QUOTE_OLD)!;
   const rewrite = await env.request.post(`/api/books/${bookId}/chapters/1/suspensions/${itemA.id}/rewrite`, {});
@@ -474,6 +486,7 @@ it('auto 消除的矛盾回升置信度后重建挂起：auto 不是裁决（#16
 
   // 重新生成同章（draft 确定性复现两条原文）：A 被 rewrite 结论抑制不重建；B 曾被 auto 消除，
   // 不是裁决——以 high 回升必须重建挂起给作者再次裁决的机会
+  llm.script.respond.verify = semanticResult(CONFLICTS);
   const res = await generate(env, bookId);
   expect(res.body.run).toMatchObject({ status: 'suspended' });
   const pending = await pendingSuspensions(env, bookId);
@@ -665,4 +678,97 @@ it('修事实预览：extract 路由未配置返回 409 且无副作用（#165 r
   // 事实库未被写入任何提案行（预览只读）
   const states = env.db.prepare('SELECT COUNT(*) AS count FROM character_states').get();
   expect(states.count).toBe(1); // 仅 seedPipelineBook 的种子行
+});
+
+// ---------- 字数轮（#169） ----------
+
+/** 超长正文（547 字 > 目标 300 的 1.5 倍带）：PASS_TEXT + 长短悬殊、词汇多变的行军段落
+ *  （须通过 8 维检测——句长波动/词汇多样性/复读率等，字数轮才能轮到它） */
+const OVERLONG_TEXT =
+  PASS_TEXT +
+  [
+    '「斥候来报，西坡发现三点火光，疑似伏兵。」',
+    '他按住剑柄，指节因用力而微微发白。',
+    '走。',
+    '「传令，后军改走浅滩，辎重一律弃半，天亮前必须过河。」',
+    '一名老卒蹲在车轮旁默默磨着箭簇，谁也不看。',
+    '远处传来一声凄厉的鹰唳，久久不散。',
+    '「将军，末将愿领死士夜袭敌营，踏平黑风寨！」',
+    '营地的篝火被压得很低。',
+    '地图上那道红色的墨迹仍未干透，像一道未愈的伤口横在北境。',
+    '「即日起全军减炊两成，违者军法处置，绝不姑息。」',
+    '他望着天上残月，忽然想起很多年前的那场雪，以及父亲临终前攥着他手说的那句话：北境的雪落到第七场时，就会有故人的消息从关外传来。',
+    '马蹄声碎，斥候分队依次没入夜色。',
+    '「把伤员挪到辎重车上去，轻装行军。」',
+    '火折子明灭之间，沙盘上的旗标换了两处。',
+    '副将欲言又止，终究只应了一声诺。',
+  ].join('');
+
+it('篇幅超限先自动压缩一轮：修掉直接提交，零挂起（#169）', async () => {
+  const llm = new FakeLLM({
+    respond: {
+      verify: semanticResult([]),
+    },
+    respondSequence: {
+      // 第 1 次 draft=超长正文；第 2 次=压缩轮产物（回到目标带内）；verify 两轮均干净
+      draft: [draftResult(OVERLONG_TEXT), draftResult(PASS_TEXT)],
+      verify: [semanticResult([]), semanticResult([])],
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+
+  const res = await generate(env, bookId);
+  expect(res.status).toBe(200);
+  expect(res.body.run).toMatchObject({ status: 'done', lengthFixRounds: 1 });
+  expect(res.body.chapter.content).toBe(PASS_TEXT);
+  // 全程无挂起项
+  const all = await env.request.get(`/api/books/${bookId}/suspensions`);
+  expect(all.body.items).toHaveLength(0);
+  // 压缩 prompt 携带章纲、目标字数与正文
+  const compressCall = llm.calls.filter((call) => call.task === 'draft')[1]!;
+  const compressUser = compressCall.req.messages[1]!.content;
+  expect(compressCall.req.messages[0]!.content).toContain('压缩');
+  expect(compressUser).toContain('【本章大纲】');
+  expect(compressUser).toContain('【目标字数】约 300 字');
+  expect(compressUser).toContain('【事实快照');
+  expect(compressUser).toContain(OVERLONG_TEXT);
+});
+
+it('压缩一轮仍超限：建篇幅挂起（#169）', async () => {
+  const llm = new FakeLLM({
+    respond: { verify: semanticResult([]) },
+    respondSequence: {
+      // 压缩产物仍超长（模拟修不掉）
+      draft: [draftResult(OVERLONG_TEXT), draftResult(OVERLONG_TEXT)],
+      verify: [semanticResult([]), semanticResult([])],
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+
+  const res = await generate(env, bookId);
+  expect(res.status).toBe(200);
+  expect(res.body.run).toMatchObject({ status: 'suspended', lengthFixRounds: 1 });
+  const items = await pendingSuspensions(env, bookId);
+  expect(items).toHaveLength(1);
+  expect(items[0]).toMatchObject({ source: 'detection', title: '篇幅超出目标区间' });
+  expect(items[0].detail).toMatchObject({ lengthCheck: true, fullText: true });
+  expect(items[0].reason).toContain('目标约 300 字');
+});
+
+it('auto 预设下篇幅挂起仍停人：不进检测自动放行名单（#169 grill 裁决）', async () => {
+  const llm = new FakeLLM({
+    respond: { verify: semanticResult([]) },
+    respondSequence: {
+      draft: [draftResult(OVERLONG_TEXT), draftResult(OVERLONG_TEXT)],
+      verify: [semanticResult([]), semanticResult([])],
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+  await setConfig(env.request, { mode: 'auto', autoRunLimit: 5 });
+
+  const res = await generate(env, bookId);
+  expect(res.body.run).toMatchObject({ status: 'suspended' });
+  const items = await pendingSuspensions(env, bookId);
+  expect(items).toHaveLength(1);
+  expect(items[0].detail).toMatchObject({ lengthCheck: true }); // 未被 auto-ignore
 });
