@@ -1,4 +1,5 @@
 import { strFromU8, unzipSync } from 'fflate';
+import { Worker } from 'node:worker_threads';
 
 /** 章节标题行：行首为「第 X 章/节/卷/回/集」（汉字或数字序号）或常见特殊章名，行长受限避免误伤正文 */
 const CHAPTER_TITLE_RE =
@@ -8,6 +9,9 @@ export interface ParsedChapter {
   title: string;
   content: string;
 }
+
+/** 自定义分章正则执行超时（疑似灾难性回溯）→ API 层映射 400 */
+export class SplitTimeoutError extends Error {}
 
 /**
  * 参考书文本解码：优先 UTF-8；出现替换符（U+FFFD）时尝试 GB18030（中文网文 txt 常见编码），
@@ -25,9 +29,48 @@ export function decodeReferenceText(bytes: Buffer): string {
   }
 }
 
-/** 纯文本分章：标题行开启新章，首个标记前的内容归入「开篇」，无任何标记时整本归入「全文」 */
-export function splitTxtChapters(raw: string): ParsedChapter[] {
-  const lines = raw.split(/\r?\n/);
+/** 编译用户自定义标题正则：统一加 i 标志（与内置规则口径一致，不区分大小写）；非法正则抛错 → API 映射 400 */
+export function compileTitlePattern(pattern: string): RegExp {
+  try {
+    return new RegExp(pattern, 'i');
+  } catch (cause) {
+    throw new Error(`无效的分章正则：${cause instanceof Error ? cause.message : String(cause)}`);
+  }
+}
+
+/** 正则匹配超时上限：用户正则可能灾难性回溯，worker 线程执行 + 超时 terminate 兜底（issue #116）；SPLIT_TIMEOUT_MS 可覆盖（测试注入小值） */
+function splitTimeoutMs(): number {
+  return Number(process.env.SPLIT_TIMEOUT_MS) || 3_000;
+}
+
+/**
+ * 在独立线程逐行执行标题正则，返回命中行号集合（issue #116 ReDoS 兜底）：
+ * 单行灾难性回溯可无限阻塞事件 loop，唯有跨线程 terminate 能强制终止。
+ * worker 为纯 JS 文件（split-match.worker.cjs），不依赖 tsx/vitest 的加载器注册。
+ */
+export function matchTitleLines(raw: string, pattern: string, timeoutMs = splitTimeoutMs()): Promise<Set<number>> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./split-match.worker.cjs', import.meta.url), {
+      workerData: { raw, pattern },
+    });
+    const timer = setTimeout(() => {
+      void worker.terminate();
+      reject(new SplitTimeoutError('分章正则执行超时：正则可能过于复杂，请简化后重试'));
+    }, timeoutMs);
+    worker.on('message', (matched: number[]) => {
+      clearTimeout(timer);
+      void worker.terminate();
+      resolve(new Set(matched));
+    });
+    worker.on('error', (cause) => {
+      clearTimeout(timer);
+      reject(cause);
+    });
+  });
+}
+
+/** 由命中行号集合构建章节：标题行开启新章，首个标记前的内容归入「开篇」，无任何标记时整本归入「全文」 */
+function buildChapters(lines: string[], matched: Set<number>): ParsedChapter[] {
   const chapters: ParsedChapter[] = [];
   let current: ParsedChapter | null = null;
   const flush = () => {
@@ -37,8 +80,8 @@ export function splitTxtChapters(raw: string): ParsedChapter[] {
     current = null;
   };
 
-  for (const line of lines) {
-    if (CHAPTER_TITLE_RE.test(line)) {
+  for (const [index, line] of lines.entries()) {
+    if (matched.has(index)) {
       flush();
       current = { title: line.trim(), content: '' };
     } else {
@@ -59,6 +102,25 @@ export function splitTxtChapters(raw: string): ParsedChapter[] {
     return [{ title: '开篇', content: head.content }, ...chapters.slice(1)];
   }
   return chapters;
+}
+
+function splitLines(raw: string): string[] {
+  return raw.split(/\r?\n/);
+}
+
+/** 纯文本分章（内置默认规则；自定义正则走 matchTitleLines + splitTxtChaptersFromMatched 异步路径） */
+export function splitTxtChapters(raw: string): ParsedChapter[] {
+  const lines = splitLines(raw);
+  const matched = new Set<number>();
+  for (const [index, line] of lines.entries()) {
+    if (CHAPTER_TITLE_RE.test(line)) matched.add(index);
+  }
+  return buildChapters(lines, matched);
+}
+
+/** 自定义正则：worker 回传命中行号后直接构建章节（主线程不二次正则扫描） */
+export function splitTxtChaptersFromMatched(raw: string, matched: Set<number>): ParsedChapter[] {
+  return buildChapters(splitLines(raw), matched);
 }
 
 /** epub → 按 spine 顺序拼接的纯文本（含元数据书名，缺失时为 undefined） */

@@ -197,3 +197,132 @@ it('参考书列表含抽取进度；详情可回读；删除级联清理章与�
 
   expect((await env.request.delete('/api/references/999')).status).toBe(404);
 });
+
+// ---------- 分章预览与自定义正则（#116） ----------
+
+it('preview 默认规则：返回章节列表且不落库', async () => {
+  const { request } = createTestApp();
+  const text = ['序章', '雪夜。', '第一章 北境', '少年出城。', '第二章 入宗', '山道石阶。'].join('\n');
+  const res = await request.postRaw('/api/references/preview?format=txt', text, 'text/plain; charset=utf-8');
+  expect(res.status).toBe(200);
+  const body = res.body as {
+    mode: string;
+    chapterCount: number;
+    totalChars: number;
+    truncated: boolean;
+    chapters: { title: string; chars: number; preview: string }[];
+  };
+  expect(body.mode).toBe('pattern');
+  expect(body.chapterCount).toBe(3);
+  expect(body.chapters.map((c) => c.title)).toEqual(['序章', '第一章 北境', '第二章 入宗']);
+  expect(body.chapters[1]!.preview).toContain('少年出城');
+  // dry-run：预览不产生参考书记录
+  const list = (await request.get('/api/references')).body as { total: number };
+  expect(list.total).toBe(0);
+});
+
+it('preview 自定义正则：按新规则分章', async () => {
+  const { request } = createTestApp();
+  const text = ['【楔子】', '古钟自鸣。', '【第一章】', '演武场站了一夜。'].join('\n');
+  const res = await request.postRaw(
+    '/api/references/preview?format=txt&titlePattern=' + encodeURIComponent('^【.+】$'),
+    text,
+    'text/plain; charset=utf-8'
+  );
+  expect(res.status).toBe(200);
+  const body = res.body as { mode: string; chapters: { title: string }[] };
+  expect(body.mode).toBe('pattern');
+  expect(body.chapters.map((c) => c.title)).toEqual(['【楔子】', '【第一章】']);
+});
+
+it('preview 无章节标记：mode=whole 明示整本兜底', async () => {
+  const { request } = createTestApp();
+  const res = await request.postRaw(
+    '/api/references/preview?format=txt',
+    '这是一段没有章节标记的正文。',
+    'text/plain; charset=utf-8'
+  );
+  expect(res.status).toBe(200);
+  const body = res.body as { mode: string; chapters: { title: string }[] };
+  expect(body.mode).toBe('whole');
+  expect(body.chapters[0]!.title).toBe('全文');
+});
+
+it('preview 校验：非法/超长正则、epub format、空白文本分别报错', async () => {
+  const { request } = createTestApp();
+  const invalid = await request.postRaw(
+    '/api/references/preview?format=txt&titlePattern=' + encodeURIComponent('('),
+    '正文。',
+    'text/plain; charset=utf-8'
+  );
+  expect(invalid.status).toBe(400);
+  expect((invalid.body as { error?: string }).error ?? '').toContain('无效的分章正则');
+
+  const tooLong = await request.postRaw(
+    '/api/references/preview?format=txt&titlePattern=' + encodeURIComponent('a'.repeat(501)),
+    '正文。',
+    'text/plain; charset=utf-8'
+  );
+  expect(tooLong.status).toBe(400);
+
+  expect((await request.postRaw('/api/references/preview?format=epub', 'x', 'application/epub+zip')).status).toBe(400);
+  expect((await request.postRaw('/api/references/preview?format=txt', '  \n ', 'text/plain; charset=utf-8')).status).toBe(400);
+});
+
+it('preview 灾难性回溯正则：worker 超时兜底返回 400（#116 ReDoS）', async () => {
+  const { request } = createTestApp();
+  const original = process.env.SPLIT_TIMEOUT_MS;
+  process.env.SPLIT_TIMEOUT_MS = '50';
+  try {
+    // (a+)+b 对纯 a 长行指数级回溯，50ms 必超时；主线程由 worker 隔离不受阻
+    const res = await request.postRaw(
+      '/api/references/preview?format=txt&titlePattern=' + encodeURIComponent('(a+)+b'),
+      'a'.repeat(100000),
+      'text/plain; charset=utf-8'
+    );
+    expect(res.status).toBe(400);
+    expect((res.body as { error?: string }).error ?? '').toContain('超时');
+  } finally {
+    if (original === undefined) delete process.env.SPLIT_TIMEOUT_MS;
+    else process.env.SPLIT_TIMEOUT_MS = original;
+  }
+});
+
+it('txt 上传带自定义正则：按新规则分章落库，非法正则 400', async () => {
+  const { request } = createTestApp();
+  const text = ['【第一章】', '甲章正文。', '【第二章】', '乙章正文。'].join('\n');
+  const res = await request.postRaw(
+    '/api/references?format=txt&title=' + encodeURIComponent('自定义规则书') + '&titlePattern=' + encodeURIComponent('^【.+】$'),
+    text,
+    'text/plain; charset=utf-8'
+  );
+  expect(res.status).toBe(201);
+  expect(res.body.chapters.map((c) => c.title)).toEqual(['【第一章】', '【第二章】']);
+
+  const invalid = await request.postRaw(
+    '/api/references?format=txt&title=x&titlePattern=' + encodeURIComponent('('),
+    '正文。',
+    'text/plain; charset=utf-8'
+  );
+  expect(invalid.status).toBe(400);
+});
+
+it('epub 上传带自定义正则：同一规则作用于 spine 拼接文本', async () => {
+  const { request } = createTestApp();
+  const epub = buildEpub([
+    { title: '【第一章】', content: '甲。' },
+    { title: '【第二章】', content: '乙。' },
+  ]);
+  // 默认规则不认【】形态 → 整本「全文」；换自定义正则后按章拆开
+  const whole = await request.postRaw('/api/references?format=epub', epub, 'application/epub+zip');
+  expect(whole.status).toBe(201);
+  expect(whole.body.chapters.map((c) => c.title)).toEqual(['全文']);
+
+  const custom = await request.postRaw(
+    '/api/references?format=epub&titlePattern=' + encodeURIComponent('^【.+】$'),
+    epub,
+    'application/epub+zip'
+  );
+  expect(custom.status).toBe(201);
+  expect(custom.body.chapters.map((c) => c.title)).toEqual(['【第一章】', '【第二章】']);
+});
