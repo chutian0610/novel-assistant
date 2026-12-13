@@ -84,6 +84,12 @@ async function save(task: TaskType) {
 
 async function runTest(task: TaskType) {
   const row = rows[task];
+  // 探测按库中已保存配置解析（后端 resolveRoute），未落库的草稿改动不生效——前端拦下给可读指引（#102）
+  if (isDirty(task)) {
+    row.result = null;
+    row.error = '有未保存的修改，请先点「保存全部」再测试';
+    return;
+  }
   row.testing = true;
   row.result = null;
   row.error = null;
