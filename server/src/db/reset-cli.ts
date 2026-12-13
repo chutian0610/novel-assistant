@@ -1,10 +1,10 @@
 import fs from 'node:fs';
+import { PRODUCTION_DB_PATH } from './paths';
 
 /**
  * 手动场景库的统一清理入口（测试场景：单测用临时库、e2e 由 e2e:server 脚本清理，均不经此处）。
  * 用法：npm run db:reset <dev|local|e2e|prod|all>
  */
-import { PRODUCTION_DB_PATH } from './paths';
 
 const SCOPES = {
   dev: 'data/dev.sqlite',
