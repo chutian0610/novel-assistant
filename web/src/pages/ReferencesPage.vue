@@ -3,6 +3,12 @@ import { onMounted, ref } from 'vue';
 import { RouterLink } from 'vue-router';
 import { api, errorMessage } from '../api';
 import type { ReferenceBook, ReferenceListResponse } from '../types';
+import ConfirmDialog from '../components/ConfirmDialog.vue';
+import { useConfirm } from '../composables/useModal';
+
+// D8 #74（F19）：原生 confirm/alert 换异步确认对话框
+const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = useConfirm();
+const actionError = ref<string | null>(null);
 
 const fileInput = ref<HTMLInputElement | null>(null);
 const bookTitle = ref('');
@@ -61,12 +67,12 @@ async function upload() {
 }
 
 async function remove(book: ReferenceBook) {
-  if (!window.confirm(`删除参考书「${book.title}」？章节与未处理的抽取条目一并删除，已入库素材不受影响。`)) return;
+  if (!(await confirmAction({ title: '删除参考书', message: `删除参考书「${book.title}」？章节与未处理的抽取条目一并删除，已入库素材不受影响。`, danger: true, confirmText: '删除' }))) return;
   try {
     await api.delete(`/api/references/${book.id}`);
     await load();
   } catch (cause) {
-    window.alert(errorMessage(cause));
+    actionError.value = errorMessage(cause);
   }
 }
 
@@ -77,6 +83,7 @@ onMounted(load);
   <div class="page">
     <header class="page-head">
       <h1>拆书</h1>
+      <p v-if="actionError" class="error-text">{{ actionError }}</p>
       <p class="page-sub">上传 txt/epub 参考小说，自动分章后由 AI 逐章抽取四类素材，逐条确认后带溯源入素材库。</p>
     </header>
 
@@ -125,5 +132,15 @@ onMounted(load);
         </article>
       </div>
     </section>
+  <ConfirmDialog
+    :open="confirmState !== null"
+    :title="confirmState?.title ?? ''"
+    :message="confirmState?.message ?? ''"
+    :danger="confirmState?.danger"
+    :details="confirmState?.details"
+    :confirm-text="confirmState?.confirmText"
+    @confirm="settleConfirm(true)"
+    @cancel="settleConfirm(false)"
+  />
   </div>
 </template>

@@ -1493,3 +1493,19 @@ h3 {
 .book-card:focus-within .material-actions {
   opacity: 1;
 }
+
+/* 维护折叠区（D8 #74，F36）：低频维护操作与日常路径分离 */
+details.maintenance {
+  margin-top: 10px;
+}
+details.maintenance summary {
+  cursor: pointer;
+  user-select: none;
+  width: fit-content;
+}
+.maintenance-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 8px;
+}

@@ -2,6 +2,11 @@
 import { reactive, ref } from 'vue';
 import { api, errorMessage } from '../api';
 import { PROVIDER_KIND_LABELS, type Provider, type ProviderKind } from '../types';
+import ConfirmDialog from './ConfirmDialog.vue';
+import { useConfirm } from '../composables/useModal';
+
+const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = useConfirm();
+const actionError = ref<string | null>(null);
 
 const props = defineProps<{ providers: Provider[] }>();
 const emit = defineEmits<{ changed: [] }>();
@@ -68,12 +73,12 @@ async function submitForm() {
 }
 
 async function remove(provider: Provider) {
-  if (!window.confirm(`确定删除供应商「${provider.name}」？引用它的任务路由将取消指派。`)) return;
+  if (!(await confirmAction({ title: '删除供应商', message: `确定删除供应商「${provider.name}」？引用它的任务路由将取消指派。`, danger: true, confirmText: '删除' }))) return;
   try {
     await api.delete(`/api/settings/providers/${provider.id}`);
     emit('changed');
   } catch (cause) {
-    window.alert(errorMessage(cause));
+    actionError.value = errorMessage(cause);
   }
 }
 </script>
@@ -138,5 +143,15 @@ async function remove(provider: Provider) {
         </div>
       </li>
     </ul>
+  <ConfirmDialog
+    :open="confirmState !== null"
+    :title="confirmState?.title ?? ''"
+    :message="confirmState?.message ?? ''"
+    :danger="confirmState?.danger"
+    :details="confirmState?.details"
+    :confirm-text="confirmState?.confirmText"
+    @confirm="settleConfirm(true)"
+    @cancel="settleConfirm(false)"
+  />
   </section>
 </template>

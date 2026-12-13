@@ -4,6 +4,11 @@ import { api, errorMessage } from '../api';
 import { MATERIAL_TYPE_LABELS, type Material, type MaterialListResponse, type TagCount } from '../types';
 import MaterialCard from '../components/MaterialCard.vue';
 import MaterialEditor from '../components/MaterialEditor.vue';
+import ConfirmDialog from '../components/ConfirmDialog.vue';
+import { useConfirm } from '../composables/useModal';
+
+// D8 #74（F19）：原生 confirm/alert 换异步确认对话框
+const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = useConfirm();
 
 const PAGE_SIZE = 50;
 
@@ -24,6 +29,7 @@ const editing = ref<Material | null>(null);
 // 向量索引重建（T16）：补齐缺当前嵌入模型向量的素材（首次开启 / 换模型 / 失败补跑）
 const reindexing = ref(false);
 const reindexResult = ref<string | null>(null);
+const actionError = ref<string | null>(null);
 
 interface ReindexOutcome {
   model: string;
@@ -94,12 +100,12 @@ async function onSaved() {
 }
 
 async function remove(material: Material) {
-  if (!window.confirm(`确定删除素材「${material.title}」？`)) return;
+  if (!(await confirmAction({ title: '删除素材', message: `确定删除素材「${material.title}」？全局素材库删除不可恢复。`, danger: true, confirmText: '删除' }))) return;
   try {
     await api.delete(`/api/materials/${material.id}`);
     await Promise.all([load(0), reloadTags()]);
   } catch (cause) {
-    window.alert(errorMessage(cause));
+    actionError.value = errorMessage(cause);
   }
 }
 
@@ -112,6 +118,7 @@ onMounted(async () => {
   <div class="page">
     <header class="page-head">
       <h1>素材库</h1>
+      <p v-if="actionError" class="error-text">{{ actionError }}</p>
       <p class="page-sub">设定卡 / 桥段 / 文风样本 / 书骨骼的全局素材库，支持标签与中文全文搜索。</p>
     </header>
 
@@ -133,12 +140,17 @@ onMounted(async () => {
           @keydown.enter="search"
         />
         <button class="btn" type="button" @click="search">搜索</button>
-        <button class="btn" type="button" :disabled="reindexing" @click="reindexEmbeddings">
-          {{ reindexing ? '重建中……' : '重建向量索引' }}
-        </button>
         <button class="btn btn-primary filter-create" type="button" @click="openCreate">新增素材</button>
       </div>
-      <p v-if="reindexResult" class="muted small">{{ reindexResult }}</p>
+      <details class="maintenance">
+        <summary class="muted small">维护</summary>
+        <div class="maintenance-body">
+          <button class="btn btn-ghost small" type="button" :disabled="reindexing" @click="reindexEmbeddings">
+            {{ reindexing ? '重建中……' : '重建向量索引' }}
+          </button>
+          <span v-if="reindexResult" class="muted small">{{ reindexResult }}</span>
+        </div>
+      </details>
     </section>
 
     <section class="panel">
@@ -167,5 +179,15 @@ onMounted(async () => {
     </section>
 
     <MaterialEditor v-if="editorVisible" :material="editing" @saved="onSaved" @cancel="editorVisible = false" />
+  <ConfirmDialog
+    :open="confirmState !== null"
+    :title="confirmState?.title ?? ''"
+    :message="confirmState?.message ?? ''"
+    :danger="confirmState?.danger"
+    :details="confirmState?.details"
+    :confirm-text="confirmState?.confirmText"
+    @confirm="settleConfirm(true)"
+    @cancel="settleConfirm(false)"
+  />
   </div>
 </template>

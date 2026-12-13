@@ -4,6 +4,12 @@ import { RouterLink } from 'vue-router';
 import { api, errorMessage } from '../api';
 import type { Book, BookListResponse } from '../types';
 import BookEditor from '../components/BookEditor.vue';
+import ConfirmDialog from '../components/ConfirmDialog.vue';
+import { useConfirm } from '../composables/useModal';
+
+// D8 #74（F19）：原生 confirm/alert 换异步确认对话框
+const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = useConfirm();
+const actionError = ref<string | null>(null);
 
 const PAGE_SIZE = 50;
 
@@ -39,12 +45,35 @@ function openEdit(book: Book) {
 }
 
 async function remove(book: Book) {
-  if (!window.confirm(`确定删除「${book.title}」？书内素材引用一并移除，全局素材库不受影响。`)) return;
+  // F21：删除后果清单（点击时拉计数），误触代价与确认强度匹配
+  const [chapters, outlines, suspensions] = await Promise.all([
+    api.get<{ total: number }>(`/api/books/${book.id}/chapters`).catch(() => null),
+    api.get<{ volumes: Array<{ chapters: unknown[] }> }>(`/api/books/${book.id}/outlines`).catch(() => null),
+    api.get<{ total: number }>(`/api/books/${book.id}/suspensions`).catch(() => null),
+  ]);
+  const details: string[] = [];
+  const chapterTotal = chapters?.total ?? 0;
+  const outlineTotal = (outlines?.volumes ?? []).reduce((sum, volume) => sum + volume.chapters.length, 0);
+  const suspensionTotal = suspensions?.total ?? 0;
+  if (chapterTotal > 0) details.push(`将删除 ${chapterTotal} 章正文`);
+  if (outlineTotal > 0) details.push(`将删除 ${outlineTotal} 条章纲`);
+  if (suspensionTotal > 0) details.push(`将删除 ${suspensionTotal} 条挂起记录`);
+  if (
+    !(await confirmAction({
+      title: '删除书',
+      message: `确定删除「${book.title}」？不可恢复；书内素材引用一并移除，全局素材库不受影响。`,
+      danger: true,
+      details,
+      confirmText: '删除',
+    }))
+  ) {
+    return;
+  }
   try {
     await api.delete(`/api/books/${book.id}`);
     await load(0);
   } catch (cause) {
-    window.alert(errorMessage(cause));
+    actionError.value = errorMessage(cause);
   }
 }
 
@@ -59,6 +88,7 @@ onMounted(load);
   <div class="page">
     <header class="page-head">
       <h1>书架</h1>
+      <p v-if="actionError" class="error-text">{{ actionError }}</p>
       <p class="page-sub">每次连载是一本独立的书：题材/基调/承诺构成书契约，素材从全局库引用进书。</p>
     </header>
 
@@ -102,5 +132,15 @@ onMounted(load);
     </section>
 
     <BookEditor v-if="editorVisible" :book="editing" @saved="editorVisible = false; load()" @cancel="editorVisible = false" />
+  <ConfirmDialog
+    :open="confirmState !== null"
+    :title="confirmState?.title ?? ''"
+    :message="confirmState?.message ?? ''"
+    :danger="confirmState?.danger"
+    :details="confirmState?.details"
+    :confirm-text="confirmState?.confirmText"
+    @confirm="settleConfirm(true)"
+    @cancel="settleConfirm(false)"
+  />
   </div>
 </template>

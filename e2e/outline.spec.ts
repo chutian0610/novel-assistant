@@ -22,11 +22,9 @@ test('章纲状态机：draft→批准→锁定（含锁定确认框），locked
   const lockBtn = page.getByRole('button', { name: '锁定', exact: true }).first();
   await expect(lockBtn).toBeVisible();
   // 锁定触发确认框（锁定是不可逆显式操作）
-  page.once('dialog', async (dialog) => {
-    expect(dialog.message()).toContain('不可再被编辑');
-    await dialog.accept();
-  });
   await lockBtn.click();
+  await expect(page.getByText(/不可再被编辑/)).toBeVisible();
+  await page.getByRole('button', { name: '锁定' }).last().click();
   // API 双验证：locked
   await expect
     .poll(async () => JSON.stringify(await (await ctx.get(`/api/books/${bookId}/outlines`)).json()))

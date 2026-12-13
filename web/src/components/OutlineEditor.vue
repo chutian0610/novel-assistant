@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue';
+import { onMounted, reactive, ref } from 'vue';
+import { useModal } from '../composables/useModal';
+
+// D8 #74（F32）：Esc 关闭 + 初始焦点 + Tab 圈禁（组件由父级 v-if 控制，挂载即打开）
+const panel = ref<HTMLElement | null>(null);
+const { focusInitial } = useModal(ref(true), panel, () => emit('cancel'));
+onMounted(focusInitial);
 
 /** 卷纲/章纲共用的标题+概述编辑器；API 调用与错误状态由父组件管理 */
 const props = defineProps<{
@@ -27,7 +33,7 @@ function submit() {
 
 <template>
   <div class="modal-overlay" @click.self="emit('cancel')">
-    <div class="modal-panel">
+    <div ref="panel" class="modal-panel">
       <div class="panel-head">
         <h3>{{ heading }}</h3>
         <button class="btn btn-ghost" type="button" @click="emit('cancel')">关闭</button>
