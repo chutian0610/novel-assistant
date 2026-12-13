@@ -15,6 +15,8 @@ const emit = defineEmits<{ adopted: []; close: [] }>();
 // 两段式（issue #143）：先填附加要求点「生成」，而非挂载即生成——hint 必须有机会影响产出
 const phase = ref<'input' | 'loading' | 'result'>('input');
 const hint = ref('');
+// 卷定位（issue #147）：大结局卷收束主线回收伏笔，AI 按此调整叙事弧线
+const isFinal = ref(false);
 const options = ref<VolumeProposal[]>([]);
 const selected = ref<number | null>(null);
 const loadError = ref<string | null>(null);
@@ -26,6 +28,7 @@ async function generate() {
   try {
     const res = await api.post<VolumeProposalResult>(`/api/books/${props.bookId}/outlines/volume-proposals`, {
       useRefSkeleton: props.useRefSkeleton,
+      isFinal: isFinal.value,
       ...(hint.value.trim() !== '' ? { hint: hint.value.trim() } : {}),
     });
     options.value = res.options;
@@ -69,6 +72,9 @@ async function adopt() {
 
       <template v-if="phase !== 'result'">
         <p class="muted small">将{{ props.useRefSkeleton ? '参照本书引用的书骨骼' : '不参照书骨骼' }}，基于书契约提出 3 个新卷方案。</p>
+        <label class="checkbox-label" title="收束主线冲突、回收核心伏笔、推向最高潮，卷末不留续读钩子">
+          <input v-model="isFinal" type="checkbox" :disabled="phase === 'loading'" /> 这是大结局卷
+        </label>
         <label class="editor-label">对卷方向的附加要求（可选）
           <textarea v-model="hint" class="input" rows="2" :disabled="phase === 'loading'" placeholder="如：这一卷要引入新的反派势力，卷末留大钩子"></textarea>
         </label>

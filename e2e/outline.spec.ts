@@ -174,20 +174,25 @@ test('卷方案两段式：挂载不自动请求、hint 传递与保留、重新
     await expect(dialog.getByRole('button', { name: '生成方案' })).toBeVisible();
     expect(requestBodies.length).toBe(0);
 
-    // 填 hint → 生成 → 请求体含 hint；方案渲染
+    // 填 hint + 勾选大结局（#147，checkbox 仅输入段渲染）→ 生成 → 请求体含 hint 与 isFinal:true
     await dialog.getByLabel(/对卷方向的附加要求/).fill('引入反派势力');
+    await dialog.getByText('这是大结局卷').check();
     await dialog.getByRole('button', { name: '生成方案' }).click();
     await expect(dialog.getByText('方案甲（建议约 20 章）')).toBeVisible();
     expect(requestBodies.length).toBe(1);
     expect(requestBodies[0]).toContain('引入反派势力');
+    expect(requestBodies[0]).toContain('"isFinal":true');
 
-    // 重新生成 → 回输入段且 hint 保留；再生成请求体仍含 hint
+    // 重新生成 → 回输入段且 hint 保留；取消勾选再生成 → isFinal:false
     await dialog.getByRole('button', { name: '重新生成' }).click();
     await expect(dialog.getByLabel(/对卷方向的附加要求/)).toHaveValue('引入反派势力');
+    await expect(dialog.getByText('这是大结局卷')).toBeVisible();
+    await dialog.getByText('这是大结局卷').uncheck();
     await dialog.getByRole('button', { name: '生成方案' }).click();
     await expect(dialog.getByText('方案甲（建议约 20 章）')).toBeVisible();
     expect(requestBodies.length).toBe(2);
     expect(requestBodies[1]).toContain('引入反派势力');
+    expect(requestBodies[1]).toContain('"isFinal":false');
 
     // 采纳 → 走真实建卷接口，卷出现在树里
     await dialog.getByRole('radio').first().check();

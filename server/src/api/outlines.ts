@@ -86,8 +86,14 @@ export function outlinesRoutes(deps: { db: DB; llm: LLMProvider }) {
     try {
       const bookId = parseId(c.req.param('id'));
       const book = requireBook(db, bookId, c.req.param('id'));
-      const { useRefSkeleton, hint } = parseBody(
-        z.object({ useRefSkeleton: z.boolean(), hint: z.string().trim().max(500, '作者要求过长').optional() }).strict(),
+      const { useRefSkeleton, isFinal, hint } = parseBody(
+        z
+          .object({
+            useRefSkeleton: z.boolean(),
+            isFinal: z.boolean().optional(),
+            hint: z.string().trim().max(500, '作者要求过长').optional(),
+          })
+          .strict(),
         await readJson(c)
       );
       if (!resolveRoute(db, 'outline')) throw new RouteNotConfiguredError('outline');
@@ -98,7 +104,7 @@ export function outlinesRoutes(deps: { db: DB; llm: LLMProvider }) {
         summary: volume.summary,
         chapterCount: volume.chapters.length,
       }));
-      return c.json(await proposeVolumes(llm, { book, existingVolumes, skeletonText: skeletonRefText(db, bookId, useRefSkeleton), hint }));
+      return c.json(await proposeVolumes(llm, { book, existingVolumes, isFinal, skeletonText: skeletonRefText(db, bookId, useRefSkeleton), hint }));
     } catch (cause) {
       throw mapOutlineError(cause);
     }

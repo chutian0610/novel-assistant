@@ -537,3 +537,41 @@ it('整卷铺排：骨骼开关注入生效视图（payload 字段进 prompt）'
   expect(llm.calls[0]!.req.messages[1]!.content).toContain('参照书骨骼');
   expect(llm.calls[0]!.req.messages[1]!.content).toContain('两章一冲突');
 });
+
+// ---------- 卷定位信号（#147：首卷开局责任 / 大结局卷收束主线） ----------
+
+it('卷定位：首卷注入开局责任行；非首卷 isFinal 注入大结局行；中段卷无定位行；首卷+isFinal 首卷优先', async () => {
+  const llm = new FakeLLM({
+    respond: {
+      outline: {
+        content: '{"options":[{"title":"甲","summary":"弧线甲。","chapterCount":20},{"title":"乙","summary":"弧线乙。","chapterCount":22},{"title":"丙","summary":"弧线丙。","chapterCount":26}]}',
+        model: 'm',
+      },
+    },
+  });
+  const env = createTestApp(llm);
+  await configureRoute(env.request, 'outline');
+  const book = await seedBook(env.request);
+
+  // 首卷：开局责任行
+  await env.request.post(`/api/books/${book.id}/outlines/volume-proposals`, { useRefSkeleton: false });
+  expect(llm.calls.at(-1)!.req.messages[1]!.content).toContain('这是全书第一卷');
+  expect(llm.calls.at(-1)!.req.messages[1]!.content).toContain('黄金三章');
+
+  // 中段卷无定位行
+  await env.request.post(`/api/books/${book.id}/outlines/volumes`, { title: '第一卷', summary: '开局' });
+  await env.request.post(`/api/books/${book.id}/outlines/volume-proposals`, { useRefSkeleton: false });
+  expect(llm.calls.at(-1)!.req.messages[1]!.content).not.toContain('卷定位');
+
+  // 非首卷 + isFinal：大结局行
+  await env.request.post(`/api/books/${book.id}/outlines/volume-proposals`, { useRefSkeleton: false, isFinal: true });
+  expect(llm.calls.at(-1)!.req.messages[1]!.content).toContain('这是全书大结局卷');
+  expect(llm.calls.at(-1)!.req.messages[1]!.content).toContain('回收核心伏笔');
+
+  // 首卷书 + isFinal：首卷定位优先（互斥）
+  const book2 = await seedBook(env.request, { title: '单卷书' });
+  await env.request.post(`/api/books/${book2.id}/outlines/volume-proposals`, { useRefSkeleton: false, isFinal: true });
+  const prompt = llm.calls.at(-1)!.req.messages[1]!.content;
+  expect(prompt).toContain('这是全书第一卷');
+  expect(prompt).not.toContain('这是全书大结局卷');
+});
