@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
 import BookNav from '../components/BookNav.vue';
-import type { Suspension, SuspensionListResponse } from '../types';
+import type { FactResolutionPreview, FactResolutionPreviewEntry, Suspension, SuspensionListResponse } from '../types';
 import { SUSPENSION_RESOLUTION_LABELS, SUSPENSION_SOURCE_LABELS } from '../types';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import { useConfirm } from '../composables/useModal';
@@ -154,6 +154,79 @@ async function act(item: Suspension, action: 'rewrite' | 'ignore' | 'fact') {
   }
 }
 
+// ---------- 修事实预览闭环（#165）：先出提案预览，确认才落库 ----------
+
+const FACT_TABLE_LABELS: Record<FactResolutionPreviewEntry['table'], string> = {
+  state: '角色状态',
+  relation: '人物关系',
+  timeline: '时间轴',
+  foreshadow: '伏笔',
+};
+
+const factModal = ref<{ item: Suspension; preview: FactResolutionPreview | null; loading: boolean; error: string | null } | null>(null);
+const factActing = ref(false);
+
+/** 修事实入口：semantic 先取提案预览；预览失败保留「仅标记」回退 */
+async function actFact(item: Suspension) {
+  if (actingId.value !== null || factActing.value) return;
+  if (item.source !== 'semantic') {
+    await act(item, 'fact');
+    return;
+  }
+  actingId.value = item.id;
+  actionError.value = null;
+  factModal.value = { item, preview: null, loading: true, error: null };
+  try {
+    const result = await api.post<{ preview: FactResolutionPreview }>(
+      `/api/books/${bookId.value}/chapters/${item.idx}/suspensions/${item.id}/resolve-fact-preview`,
+      {}
+    );
+    factModal.value = { item, preview: result.preview, loading: false, error: null };
+  } catch (cause) {
+    factModal.value = { item, preview: null, loading: false, error: errorMessage(cause) };
+  } finally {
+    actingId.value = null;
+  }
+}
+
+/** 确认裁决：applyUpdates=true 时先落提案行再续跑；false 仅标记（旧路径语义） */
+async function confirmFact(applyUpdates: boolean) {
+  const modal = factModal.value;
+  if (!modal || factActing.value) return;
+  factActing.value = true;
+  actionError.value = null;
+  try {
+    const body =
+      applyUpdates && modal.preview
+        ? {
+            resolution: 'fact',
+            factUpdates: modal.preview.entries.map((entry) => ({
+              table: entry.table,
+              id: entry.id,
+              content: entry.after,
+              evidence: entry.afterEvidence,
+            })),
+          }
+        : { resolution: 'fact' };
+    const result = await api.post<{ run: { status: string } | null }>(
+      `/api/books/${bookId.value}/chapters/${modal.item.idx}/suspensions/${modal.item.id}/resolve`,
+      body
+    );
+    factModal.value = null;
+    await load();
+    const suffix = applyUpdates && modal.preview ? `（事实库已更新 ${modal.preview.entries.length} 行）` : '（仅标记，事实库未改动）';
+    lastAction.value =
+      result.run?.status === 'done' ? `第 ${modal.item.idx} 章已过闸并提交${suffix}` : `第 ${modal.item.idx} 章复检中${suffix}`;
+  } catch (cause) {
+    // 关闭模态让错误落在页面级提示上：modal-overlay 全屏遮罩会挡住页面级 actionError；
+    // 服务端先落库再续跑——失败时事实行可能已更新，提示作者去事实面板核对
+    factModal.value = null;
+    actionError.value = `${errorMessage(cause)}（注意：修正提案可能已部分落库，请到事实面板核对后再继续。）`;
+  } finally {
+    factActing.value = false;
+  }
+}
+
 async function load() {
   const id = bookId.value;
   if (!Number.isInteger(id) || id <= 0) {
@@ -264,7 +337,7 @@ onMounted(load);
                     {{ actingId === item.id ? '重写复检中……' : '定向重写' }}
                   </button>
                   <button class="btn" type="button" :disabled="actingId !== null" @click="act(item, 'ignore')">忽略放行</button>
-                  <button class="btn" type="button" :disabled="actingId !== null" @click="act(item, 'fact')">修正事实</button>
+                  <button class="btn" type="button" :disabled="actingId !== null" @click="actFact(item)">修正事实</button>
                 </div>
               </div>
             </div>
@@ -312,6 +385,9 @@ onMounted(load);
           <p v-if="semanticCheckedCount" class="error-text">
             含 <strong>事实矛盾 {{ semanticCheckedCount }} 条</strong>：批量处理将跳过逐条阅读证据，请确认已了解各章矛盾内容。
           </p>
+          <p v-if="batchModal.resolution === 'fact'" class="muted small">
+            批量修正事实仅落决议标记，不生成修正提案、不更新事实库；需要一键改库请逐条「修正事实」走预览确认。
+          </p>
           <ul class="suspension-evidence">
             <li v-for="item in checkedItems" :key="item.id">
               第{{ item.idx }}章 · {{ item.title }}（{{ SUSPENSION_SOURCE_LABELS[item.source] }}）——{{ item.reason }}
@@ -324,6 +400,50 @@ onMounted(load);
               {{ batchActing ? '处理中……' : `确认批量处理 ${checkedItems.length} 条` }}
             </button>
           </div>
+        </div>
+      </div>
+      <!-- 修事实预览模态（#165）：提案先行、确认才落库；失败回退仅标记 -->
+      <div v-if="factModal" class="modal-overlay" @click.self="factModal = null">
+        <div class="modal-panel">
+          <div class="panel-head">
+            <h3>修正事实——预览确认</h3>
+            <button class="btn btn-ghost" type="button" @click="factModal = null">关闭</button>
+          </div>
+          <p v-if="factModal.loading">正在依据矛盾说明、正文与事实库现况生成修正提案……</p>
+          <template v-else-if="factModal.error">
+            <p class="error-text">提案生成失败：{{ factModal.error }}</p>
+            <p class="muted small">可改用「仅标记，不改库」（稍后去事实面板手工修改）。</p>
+            <div class="modal-actions">
+              <button class="btn" type="button" @click="factModal = null">取消</button>
+              <button class="btn" type="button" :disabled="factActing" @click="confirmFact(false)">仅标记，不改库</button>
+            </div>
+          </template>
+          <template v-else-if="factModal.preview">
+            <p v-if="factModal.preview.rationale" class="muted">{{ factModal.preview.rationale }}</p>
+            <p v-if="factModal.preview.entries.length === 0" class="muted">
+              该矛盾无需修正事实行；可「仅标记」放行，或改用忽略放行。
+            </p>
+            <ul class="suspension-evidence">
+              <li v-for="entry in factModal.preview.entries" :key="`${entry.table}#${entry.id}`">
+                【{{ FACT_TABLE_LABELS[entry.table] }}】{{ entry.title }} · 第{{ entry.chapter }}章
+                <div class="muted small">原：{{ entry.before }}</div>
+                <div>新：{{ entry.after }}</div>
+                <div v-if="entry.afterEvidence" class="muted small">证据：{{ entry.afterEvidence }}</div>
+              </li>
+            </ul>
+            <div class="modal-actions">
+              <button class="btn" type="button" :disabled="factActing" @click="factModal = null">取消</button>
+              <button class="btn" type="button" :disabled="factActing" @click="confirmFact(false)">仅标记，不改库</button>
+              <button
+                class="btn btn-primary"
+                type="button"
+                :disabled="factActing || factModal.preview.entries.length === 0"
+                @click="confirmFact(true)"
+              >
+                {{ factActing ? '落库中……' : `确认修正 ${factModal.preview.entries.length} 行` }}
+              </button>
+            </div>
+          </template>
         </div>
       </div>
     </template>

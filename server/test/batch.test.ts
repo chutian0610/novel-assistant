@@ -189,7 +189,8 @@ it('全自动连跑至上限自动暂停待审', async () => {
 it('挂起章节阻塞后续，处理后再次连跑可恢复', async () => {
   const conflicts = [{ quote: '皇帝在金銮殿上抚掌大笑，当场赐下蟒袍玉带。', explanation: '皇帝已被软禁', factHint: '' }];
   const llm = new FakeLLM({
-    respond: { draft: draftResult(PASS_TEXT), extract: extractResult(EXTRACT_PAYLOAD) },
+    // respond.verify：#165 自动修复轮的复检回落——仍报同一矛盾 → 语义轮用尽 → 挂起
+    respond: { draft: draftResult(PASS_TEXT), verify: semanticResult(conflicts), extract: extractResult(EXTRACT_PAYLOAD) },
     respondSequence: {
       verify: [semanticResult([]), semanticResult(conflicts)], // 第 2 章核查出矛盾
     },

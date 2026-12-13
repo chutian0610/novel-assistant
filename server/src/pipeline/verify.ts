@@ -62,6 +62,10 @@ import {
 /** 定向重写默认最多 2 轮（spec Further Notes；接入点预留 verify/fix 之后仍适用） */
 export const MAX_FIX_ROUNDS = 2;
 
+/** 语义冲突自动修复轮上限（#165）：首次冲突不挂起，先自动定向重写一轮；仍冲突才进队列。
+ *  与检测 MAX_FIX_ROUNDS 独立计数（grill 裁决：语义轮不得挤占检测轮） */
+export const MAX_SEMANTIC_FIX_ROUNDS = 1;
+
 /** 语义冲突清单上限（防 prompt 失控） */
 const MAX_CONFLICTS = 20;
 
@@ -398,14 +402,83 @@ async function runGate(
     // 当前轮全部裁决（ignore/fact）→ 人工放行（auto 模式：刚被自动放行，同样走此处落空）
   }
 
-  // 语义闸门：冲突项按 quote 对账，有 pending 即挂起
+  // 语义闸门：冲突项按 quote 对账，有 pending 即挂起。
+  // 首次冲突先自动定向重写一轮（#165）：修好则复检通过直接 commit，不进队列；
+  // 仍冲突（或 quote 定位失败）才建项挂起等人工。low confidence 冲突不参与。
+  // 该章存在过语义项（pending 或已裁决）即跳过自动轮：自动轮机会已用掉，或作者
+  // 已在裁决环中——「忽略放行」等人工结论后不得再被动改写正文（含迁移时点的旧挂起）。
   const conflicts = run.semanticReport?.conflicts ?? [];
+  const actionable = conflicts.filter((conflict) => conflict.confidence !== 'low');
+  const hasSemanticHistory = listSuspensions(db, bookId, { idx }).some((item) => item.source === 'semantic');
+  if (actionable.length > 0 && !hasSemanticHistory && run.semanticFixRounds < MAX_SEMANTIC_FIX_ROUNDS) {
+    await executeSemanticFixRound(db, llm, bookId, idx, run, actionable);
+    return 'loop';
+  }
   reconcileSemanticItems(db, bookId, idx, conflicts, run.fixRounds);
   if (countPendingSuspensions(db, bookId, idx, 'semantic') > 0) {
     advanceRun(db, bookId, idx, { stage: 'fix', status: 'suspended', attempts: run.attempts, error: null });
     return 'suspended';
   }
   return 'commit';
+}
+
+/**
+ * 语义自动修复轮（#165）：按冲突 quote 逐条定位并定向重写（带矛盾说明与 factHint，
+ * 模型知道该向事实看齐），从后往前替换防 span 漂移；quote 定位失败的冲突跳过
+ * （下一轮进挂起队列由人工处理）。完成后清双报告退回 verify 复检，semanticFixRounds+1。
+ */
+async function executeSemanticFixRound(
+  db: DB,
+  llm: LLMProvider,
+  bookId: number,
+  idx: number,
+  run: PipelineRunRecord,
+  conflicts: SemanticConflict[]
+): Promise<void> {
+  const draft = run.draftContent;
+  if (draft === null) throw new Error('draft 产物缺失（断点状态不一致）');
+  if (!resolveRoute(db, 'draft')) throw new RouteNotConfiguredError('draft');
+
+  let content = draft;
+  // 逐条重写：每轮对当前内容重新 indexOf 定位（前一条替换改变长度，顺序无关紧要）
+  for (const conflict of [...conflicts].reverse()) {
+    const start = content.indexOf(conflict.quote);
+    if (conflict.quote === '' || start === -1) continue; // 定位失败跳过，下轮进挂起
+    const end = start + conflict.quote.length;
+    // 前后各取 2 句上下文：与检测修复轮的重写路径同口径（人工语义项重写因 quote 即段落，无前后文）
+    const before = contextBefore(content, start);
+    const after = contextAfter(content, end);
+    const problemText = conflict.factHint
+      ? `${conflict.explanation}；相关事实：${conflict.factHint}`
+      : conflict.explanation;
+    const rewritten = await rewriteSegment(llm, { segmentText: content.slice(start, end), before, after, problemText });
+    content = content.slice(0, start) + rewritten + content.slice(end);
+  }
+
+  advanceRun(db, bookId, idx, {
+    stage: 'verify',
+    status: 'running',
+    attempts: run.attempts + 1,
+    error: null,
+    draftContent: content,
+    semanticFixRounds: run.semanticFixRounds + 1,
+    detectionReport: null,
+    semanticReport: null,
+  });
+}
+
+/** 冲突段前文：向前取最多 2 句（按句边界截取，取不到就整段前文截断） */
+function contextBefore(content: string, start: number): string {
+  const before = content.slice(0, start);
+  const sentences = splitSentences(before);
+  return sentences.slice(-2).join('');
+}
+
+/** 冲突段后文：向后取最多 2 句 */
+function contextAfter(content: string, end: number): string {
+  const after = content.slice(end);
+  const sentences = splitSentences(after);
+  return sentences.slice(0, 2).join('');
 }
 
 /**

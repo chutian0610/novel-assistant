@@ -617,4 +617,8 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE books ADD COLUMN planned_volumes INTEGER;
   ALTER TABLE books ADD COLUMN arc_plan TEXT NOT NULL DEFAULT '';
   `,
+  // 语义冲突自动修复轮独立计数（#165）——与检测 fix_rounds 分开，互不挤占
+  `
+  ALTER TABLE pipeline_runs ADD COLUMN semantic_fix_rounds INTEGER NOT NULL DEFAULT 0;
+  `,
 ];

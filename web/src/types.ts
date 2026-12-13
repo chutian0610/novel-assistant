@@ -654,8 +654,10 @@ export interface PipelineRun {
   preparedView: InjectionView | null;
   /** draft/fix 产物：当前正文草稿 */
   draftContent: string | null;
-  /** 已执行的定向重写轮数 */
+  /** 已执行的定向重写轮数（检测闸门） */
   fixRounds: number;
+  /** 已执行的语义自动修复轮数（#165，语义闸门独立计数） */
+  semanticFixRounds: number;
   /** verify 产物：8 维检测报告（双报告之一） */
   detectionReport: DetectionReport | null;
   /** verify 产物：LLM 语义核查报告（双报告之二） */
@@ -756,6 +758,26 @@ export interface SuspensionDetail {
   factHint?: string;
   /** 语义项：核查置信度（#162；low 不建项，此处恒 high/medium；旧挂起项无此字段） */
   confidence?: 'high' | 'medium' | 'low';
+}
+
+// ---- 修正事实预览闭环（#165，与 server/src/facts/fact-resolution.ts 为镜像副本） ----
+
+export interface FactResolutionPreviewEntry {
+  table: 'state' | 'relation' | 'timeline' | 'foreshadow';
+  id: number;
+  title: string;
+  /** 事实成立章（伏笔为埋设章）：作者据此分辨改的是现行行还是历史行 */
+  chapter: number;
+  before: string;
+  beforeEvidence: string;
+  after: string;
+  afterEvidence: string;
+}
+
+export interface FactResolutionPreview {
+  entries: FactResolutionPreviewEntry[];
+  /** 提案说明（LLM 对修正思路的一句话解释，可为空串） */
+  rationale: string;
 }
 
 export interface Suspension {

@@ -103,7 +103,8 @@ it('批量裁决入参校验：空列表 400、rewrite 不在批量范围', asyn
 it('连跑挂起后批量裁决 → 手动继续连跑恢复（#70 /batch 继续连跑语义）', async () => {
   const conflicts = [{ quote: '皇帝在金銮殿上抚掌大笑，当场赐下蟒袍玉带。', explanation: '皇帝已被软禁', factHint: '' }];
   const llm = new FakeLLM({
-    respond: { draft: draftResult(PASS_TEXT), extract: { content: '{"characterStates":[],"relations":[],"timeline":[],"foreshadows":[]}', model: 'fake-extract' } },
+    // respond.verify：#165 自动修复轮的复检回落——仍报同一矛盾 → 语义轮用尽 → 挂起
+    respond: { draft: draftResult(PASS_TEXT), verify: semanticResult(conflicts), extract: { content: '{"characterStates":[],"relations":[],"timeline":[],"foreshadows":[]}', model: 'fake-extract' } },
     respondSequence: { verify: [semanticResult([]), semanticResult(conflicts)] },
   });
   const env = createTestApp(llm);
@@ -140,7 +141,8 @@ it('auto 预设：检测自动放行后语义挂起仍停人，批量裁决后�
   const conflicts = [{ quote: '皇帝在金銮殿上抚掌大笑，当场赐下蟒袍玉带。', explanation: '皇帝已被软禁', factHint: '' }];
   const extractPayload = { content: '{"characterStates":[],"relations":[],"timeline":[],"foreshadows":[]}', model: 'fake-extract' };
   const llm = new FakeLLM({
-    respond: { extract: extractPayload },
+    // respond.verify/draft：#165 自动修复轮的复检/重写回落——仍报同一矛盾 → 语义轮用尽 → 挂起
+    respond: { draft: draftResult(STILL_BAD_REWRITE), verify: semanticResult(conflicts), extract: extractPayload },
     respondSequence: {
       draft: [draftResult(FAIL_TEXT), draftResult(STILL_BAD_REWRITE), draftResult(STILL_BAD_REWRITE)],
       verify: [semanticResult([]), semanticResult([]), semanticResult(conflicts)],
