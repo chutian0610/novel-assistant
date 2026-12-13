@@ -7,6 +7,7 @@ import type { Suspension, SuspensionListResponse } from '../types';
 import { SUSPENSION_RESOLUTION_LABELS, SUSPENSION_SOURCE_LABELS } from '../types';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import { useConfirm } from '../composables/useModal';
+import { formatTime } from '../utils/format';
 
 // D8 #74（F19）：单条裁决确认与批量确认模态同体系
 const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = useConfirm();
@@ -127,10 +128,6 @@ async function confirmBatch() {
 
 // ---------- 单条动作 ----------
 
-function formatTime(raw: string): string {
-  return raw.replace('T', ' ').slice(0, 16);
-}
-
 function detailSentences(item: Suspension): string[] {
   return item.detail.sentences ?? [];
 }
@@ -246,7 +243,14 @@ onMounted(load);
                     命中句（<RouterLink :to="`/books/${bookId}/writing?chapter=${item.idx}`" class="muted">第 {{ item.idx }} 章 ↗</RouterLink>）：
                   </p>
                   <ul class="suspension-evidence">
-                    <li v-for="(sentence, index) in detailSentences(item)" :key="index">¶{{ index + 1 }} {{ sentence }}</li>
+                    <li v-for="(sentence, index) in detailSentences(item)" :key="index">
+                      <RouterLink
+                        :to="`/books/${bookId}/writing?chapter=${item.idx}&hit=${encodeURIComponent(sentence.slice(0, 60))}`"
+                        class="muted"
+                        title="到写作台定位该句"
+                      >¶{{ index + 1 }}</RouterLink>
+                      {{ sentence }}
+                    </li>
                   </ul>
                 </template>
                 <p v-if="item.detail.quote" class="suspension-evidence">

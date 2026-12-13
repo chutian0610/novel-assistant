@@ -227,6 +227,9 @@ onMounted(load);
                 >
                   编辑
                 </button>
+                <details class="row-menu">
+                  <summary class="btn btn-ghost" @click.stop>⋯</summary>
+                  <div class="row-menu-body">
                 <button
                   v-if="chapter.status === 'draft'"
                   class="btn"
@@ -262,6 +265,8 @@ onMounted(load);
                 >
                   删除
                 </button>
+                  </div>
+                </details>
               </div>
             </div>
             <p v-if="chapter.summary" class="outline-chapter-summary">{{ chapter.summary }}</p>

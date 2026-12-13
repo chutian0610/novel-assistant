@@ -16,9 +16,12 @@ test('章纲状态机：draft→批准→锁定（含锁定确认框），locked
   const ctx = await api();
 
   await page.goto(`/#/books/${bookId}/outline`);
-  // draft 态批准按钮
+  // F25：行内留 AI 展开/编辑，状态流转按钮收 ⋯ 菜单——先开菜单再点批准
+  const menu = page.locator('.row-menu').first();
+  await menu.locator('summary').click();
   await page.getByRole('button', { name: '批准', exact: true }).first().click();
-  // approved 态锁定按钮出现
+  // approved 态锁定按钮出现（菜单内，重开）
+  await menu.locator('summary').click();
   const lockBtn = page.getByRole('button', { name: '锁定', exact: true }).first();
   await expect(lockBtn).toBeVisible();
   // 锁定触发确认框（锁定是不可逆显式操作）
@@ -29,8 +32,9 @@ test('章纲状态机：draft→批准→锁定（含锁定确认框），locked
   await expect
     .poll(async () => JSON.stringify(await (await ctx.get(`/api/books/${bookId}/outlines`)).json()))
     .toContain('locked');
-  // locked 态：编辑按钮消失（v-if 不渲染），出现解锁按钮
+  // locked 态：编辑按钮消失（v-if 不渲染），菜单内出现解锁按钮（重开菜单）
   await expect(page.getByRole('button', { name: '编辑', exact: true }).first()).toBeDisabled();
+  await menu.locator('summary').click();
   await expect(page.getByRole('button', { name: '解锁', exact: true }).first()).toBeVisible();
   void chId;
   await ctx.dispose();
