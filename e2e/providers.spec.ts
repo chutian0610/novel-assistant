@@ -76,3 +76,16 @@ test('模型列表拉取：不可达地址显示错误提示，手填仍可用�
   await input.fill('manual-model');
   await expect(input).toHaveValue('manual-model');
 });
+
+test('测试连接：不可达地址显示连通失败提示（#98）', async ({ page }) => {
+  await page.goto('/#/settings');
+  await page.getByRole('button', { name: '新增供应商' }).click();
+  const form = page.locator('form.provider-form');
+  await form.getByLabel('Base URL').fill('http://127.0.0.1:1/v1');
+  // 模型为空时按钮禁用
+  const testBtn = form.getByRole('button', { name: '测试连接' });
+  await expect(testBtn).toBeDisabled();
+  await form.getByPlaceholder('如：deepseek-chat / bge-m3（ollama 嵌入）').fill('test-model');
+  await testBtn.click();
+  await expect(form.locator('.error-text')).toContainText('连通失败');
+});

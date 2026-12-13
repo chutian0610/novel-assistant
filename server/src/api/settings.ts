@@ -2,8 +2,15 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { DB } from '../db/open';
 import { resolveRoute } from '../llm/resolver';
-import { listModels } from '../llm/openai';
-import { EMBED_PROBE_TEXT, PROBE_REQUEST, TASK_TYPES, type LLMProvider, type TaskType } from '../llm/types';
+import { chatCompletion, embedCompletion, listModels } from '../llm/openai';
+import {
+  EMBED_PROBE_TEXT,
+  PROBE_REQUEST,
+  TASK_TYPES,
+  type LLMProvider,
+  type ResolvedRoute,
+  type TaskType,
+} from '../llm/types';
 import { getMaterial } from '../materials/store';
 import {
   getPipelineConfig,
@@ -199,6 +206,44 @@ export function settingsRoutes(deps: { db: DB; llm: LLMProvider }) {
       throw new HttpError(502, cause instanceof Error ? cause.message : String(cause));
     }
     return c.json({ models });
+  });
+
+  // ---------- 供应商级连通检测（#98 保存前用表单值直接测试） ----------
+
+  // 同 /provider-models 的信任模型：按表单当前值直接探测，仅限本地单用户部署。
+  // 构造临时 ResolvedRoute 调入生成入口（chatCompletion/embedCompletion），openai.ts 零新增代码
+  const providerTestSchema = z.object({
+    baseUrl: z.string().trim().refine(isHttpUrl, 'Base URL 必须是 http(s) 地址'),
+    apiKey: z.string().max(500, 'API Key 过长').default(''),
+    model: z.string().trim().min(1, '模型不能为空').max(200, '模型名过长'),
+    kind: z.enum(['chat', 'embedding']),
+  });
+
+  app.post('/provider-test', async (c) => {
+    const body = parseBody(providerTestSchema, await readJson(c));
+    const route: ResolvedRoute = {
+      providerId: 0,
+      providerName: '供应商表单',
+      baseUrl: body.baseUrl,
+      apiKey: body.apiKey,
+      model: body.model,
+      effort: null,
+    };
+    const startedAt = Date.now();
+    let ok = true;
+    let error: string | undefined;
+    try {
+      if (body.kind === 'embedding') {
+        await embedCompletion(route, { texts: [EMBED_PROBE_TEXT] });
+      } else {
+        await chatCompletion(route, PROBE_REQUEST);
+      }
+    } catch (cause) {
+      ok = false;
+      error = cause instanceof Error ? cause.message : String(cause);
+    }
+    // 测试语义（非资源操作）：失败也返回 200 + ok:false，形状与 /routes/:task/test 对齐
+    return c.json({ ok, latencyMs: Date.now() - startedAt, provider: null, model: body.model, baseUrl: body.baseUrl, error });
   });
 
   // ---------- 路由连通性测试 ----------

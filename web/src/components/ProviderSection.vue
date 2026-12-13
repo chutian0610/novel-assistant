@@ -47,6 +47,35 @@ const fetchButtonLabel = computed(() => {
   return fetchedModels.value && !manualModel.value ? '重新拉取' : '拉取模型列表';
 });
 
+// 供应商级连通检测（#98）：表单当前值直接打探针，保存前即可验证
+const testingConn = ref(false);
+const connResult = ref<{ ok: boolean; latencyMs: number; error?: string } | null>(null);
+
+// baseUrl/apiKey/model 任一变更后旧检测结果作废
+watch(
+  () => [form.baseUrl, form.apiKey, form.model],
+  () => {
+    connResult.value = null;
+  }
+);
+
+async function testConnection() {
+  testingConn.value = true;
+  connResult.value = null;
+  try {
+    connResult.value = await api.post<{ ok: boolean; latencyMs: number; error?: string }>('/api/settings/provider-test', {
+      baseUrl: form.baseUrl,
+      apiKey: form.apiKey,
+      model: form.model.trim(),
+      kind: form.kind,
+    });
+  } catch (cause) {
+    connResult.value = { ok: false, latencyMs: 0, error: errorMessage(cause) };
+  } finally {
+    testingConn.value = false;
+  }
+}
+
 async function fetchModels() {
   // 竞态守卫：await 期间表单可继续编辑，响应回来时若表单值已变则丢弃旧结果（#97 审查）
   const reqBaseUrl = form.baseUrl;
@@ -76,6 +105,7 @@ function openCreate() {
   fetchedModels.value = null;
   fetchModelError.value = null;
   manualModel.value = false;
+  connResult.value = null;
   formVisible.value = true;
 }
 
@@ -93,6 +123,7 @@ function openEdit(provider: Provider) {
   fetchedModels.value = null;
   fetchModelError.value = null;
   manualModel.value = false;
+  connResult.value = null;
   formVisible.value = true;
 }
 
@@ -170,11 +201,23 @@ async function remove(provider: Provider) {
             <button class="btn btn-ghost" type="button" :disabled="fetchingModels || form.baseUrl === ''" @click="fetchModels">
               {{ fetchButtonLabel }}
             </button>
+            <button
+              class="btn btn-ghost"
+              type="button"
+              :disabled="testingConn || form.baseUrl === '' || form.model.trim() === ''"
+              title="用表单当前的 Base URL / API Key / 模型发起最小探测（对话任务打 chat/completions，向量化任务打 /embeddings）"
+              @click="testConnection"
+            >
+              {{ testingConn ? '测试中……' : '测试连接' }}
+            </button>
             <button v-if="fetchedModels" class="btn btn-ghost" type="button" @click="manualModel = !manualModel">
               {{ manualModel ? '选择列表' : '手动输入' }}
             </button>
           </div>
           <span v-if="fetchModelError" class="error-text small">拉取失败：{{ fetchModelError }}，可改手动输入</span>
+          <span v-if="connResult" :class="connResult.ok ? 'ok-text small' : 'error-text small'">
+            {{ connResult.ok ? `连通成功 · ${connResult.latencyMs}ms` : `连通失败：${connResult.error ?? '未知错误'}` }}
+          </span>
         </label>
         <label class="checkbox-label"><input v-model="form.enabled" type="checkbox" /> 启用该供应商</label>
       </div>
