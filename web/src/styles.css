@@ -108,7 +108,8 @@ h3 {
 }
 .page {
   max-width: 1200px;
-  margin-inline: auto;
+  margin-left: auto;
+  margin-right: auto;
 }
 .page-head {
   margin-bottom: 18px;
