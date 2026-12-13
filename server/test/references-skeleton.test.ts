@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { configureRoute, createTestApp, extractQueue, extractResult, seedMaterial, seedReference, type TestExtractionItem } from './helpers';
 
 const SKELETON_PAYLOAD = {
@@ -155,6 +155,51 @@ it('骨骼输入含 rejected 条目：拒绝只影响入库,不影响章节事�
   await env.request.post(`/api/references/${reference.id}/extract-skeleton`, {});
   const prompt = env.llm.calls.at(-1)!.req.messages.map((m) => m.content).join('\n');
   expect(prompt).toContain('〔trope〕灭门开局'); // rejected 条目仍作为该章事件输入
+});
+
+it('条目优先占预算：条目挤压下片段预览按剩余缩减并如实标注（#122）', async () => {
+  const env = createTestApp();
+  await configureRoute(env.request, 'extract');
+  const reference = await seedReference(env.request, [
+    { title: '第一章 北境', content: '北境的雪原上。' },
+    { title: '第二章 游历', content: 'B'.repeat(600) },
+  ]);
+  // 巨型条目(约 2.3 万字符)直接挤爆默认 24k 预算 → 第二章 preview 缩到下限 120
+  env.llm.script.respondSequence = {
+    extract: [extractResult([{ type: 'trope', title: '灭门开局', content: '事'.repeat(25_000), payload: {} }])],
+  };
+  expect((await env.request.post(`/api/references/${reference.id}/extract`, { limit: 1 })).status).toBe(200);
+  env.llm.script.respondSequence = {
+    extract: [extractResult([{ type: 'skeleton', title: '全书骨骼', content: '结构。', payload: SKELETON_PAYLOAD }])],
+  };
+
+  await env.request.post(`/api/references/${reference.id}/extract-skeleton`, {});
+  const prompt = env.llm.calls.at(-1)!.req.messages.map((m) => m.content).join('\n');
+  expect(prompt).toContain('每章预览已缩减至 120 字'); // 缩到下限并如实标注
+  expect(prompt).not.toContain('B'.repeat(400)); // 未足额给 400 字
+  expect(prompt).toContain('事'.repeat(25_000)); // 条目足额保留(条目优先,超支不硬截)
+});
+
+it('混合输入下未抽章超采样上限时标注等距采样（#122）', async () => {
+  const env = createTestApp();
+  await configureRoute(env.request, 'extract');
+  // 默认分章规则按「第X章(汉字/数字) + 副题」识别标题行;content 不得以章题模式开头,否则被吞成标题章
+  const d = '零一二三四五六七八九';
+  const intToCn = (n: number): string =>
+    n < 10 ? d[n]! : n === 10 ? '十' : n < 20 ? `十${d[n % 10]}` : `${d[Math.floor(n / 10)]}十${n % 10 ? d[n % 10] : ''}`;
+  const reference = await seedReference(
+    env.request,
+    Array.from({ length: 70 }, (_, i) => ({ title: `第${intToCn(i + 1)}章 场次`, content: `场面${i + 1}的正文内容。` }))
+  );
+  await seedChapterEntries(env, reference.id); // 仅第一章有条目 → 69 章未抽 → 采样 60
+  env.llm.script.respondSequence = {
+    extract: [extractResult([{ type: 'skeleton', title: '全书骨骼', content: '结构。', payload: SKELETON_PAYLOAD }])],
+  };
+
+  await env.request.post(`/api/references/${reference.id}/extract-skeleton`, {});
+  const prompt = env.llm.calls.at(-1)!.req.messages.map((m) => m.content).join('\n');
+  expect(prompt).toContain('1 章为抽取条目');
+  expect(prompt).toContain('60 章为开头片段（等距采样）');
 });
 
 it('全书骨骼提取：已有待确认骨骼时 409；LLM 产出残缺骨骼时 502 且不产生条目', async () => {

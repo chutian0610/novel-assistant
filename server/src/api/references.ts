@@ -21,7 +21,7 @@ import {
   hasPendingBookSkeleton,
   insertExtractionItems,
   isExtracting,
-  listChapterDigestEntries,
+  listChapterEntries,
   listExtractionItems,
   listReferences,
   markExtracting,
@@ -206,7 +206,7 @@ export function referencesRoutes(deps: { db: DB; llm: LLMProvider }) {
       if (hasPendingBookSkeleton(db, referenceId)) {
         throw new HttpError(409, '已有待确认的全书骨骼条目，请先处理后再重新提取');
       }
-      const skeleton = await extractBookSkeleton(llm, reference.chapters, listChapterDigestEntries(db, referenceId));
+      const skeleton = await extractBookSkeleton(llm, reference.chapters, listChapterEntries(db, referenceId));
       const ids = insertExtractionItems(db, referenceId, [{ ...skeleton, type: 'skeleton' as const, chapterId: null, sourceSkeletonId: null }]);
       return c.json(getExtractionItem(db, ids[0]!), 201);
     } catch (cause) {

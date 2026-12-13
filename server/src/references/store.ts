@@ -266,7 +266,7 @@ export function listExtractionItems(db: DB, referenceId: number, status?: Extrac
   return { items: rows.map((row) => toExtractionRecord(db, row)), total: rows.length };
 }
 
-/** 骨骼 digest 输入（issue #122）：按章节分组的 trope/setting 条目。含 rejected——拒绝只影响入库，
+/** 骨骼 digest 的单章条目（issue #122）：逐章抽取产出的 trope/setting。含 rejected——拒绝只影响入库，
  * 不影响「该章讲了什么」的事件信息。无 chapter_id 的全书级条目（骨骼/仿写）不参与。 */
 export interface ChapterDigestEntry {
   type: 'trope' | 'setting';
@@ -274,7 +274,7 @@ export interface ChapterDigestEntry {
   content: string;
 }
 
-export function listChapterDigestEntries(db: DB, referenceId: number): Map<number, ChapterDigestEntry[]> {
+export function listChapterEntries(db: DB, referenceId: number): Map<number, ChapterDigestEntry[]> {
   const rows = db
     .prepare(
       "SELECT chapter_id, type, title, content FROM extraction_items WHERE reference_id = ? AND chapter_id IS NOT NULL AND type IN ('trope','setting') ORDER BY chapter_id ASC, id ASC"
