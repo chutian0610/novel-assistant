@@ -52,6 +52,7 @@
 | updated_at | TEXT | ✓ | strftime('%Y-%m-%dT%H:%M:%fZ', 'now') |  |
 | planned_volumes | INTEGER |  |  |  |
 | arc_plan | TEXT | ✓ | '' |  |
+| target_chapter_length | INTEGER |  |  |  |
 
 ## chapter_metrics
 
@@ -321,6 +322,7 @@
 | extract_error | TEXT |  |  |  |
 | radar_error | TEXT |  |  |  |
 | semantic_fix_rounds | INTEGER | ✓ | 0 |  |
+| length_fix_rounds | INTEGER | ✓ | 0 |  |
 
 **CHECK 枚举**：`stage IN ('prepare', 'draft', 'verify', 'fix', 'commit', 'done')`；`status IN ('running', 'done', 'failed', 'suspended')`
 

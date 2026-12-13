@@ -9,9 +9,11 @@ export async function api() {
 }
 
 /** 建一本测试书，返回 id */
-export async function createBook(title: string): Promise<number> {
+export async function createBook(title: string, options: { targetChapterLength?: number } = {}): Promise<number> {
   const ctx = await api();
-  const res = await ctx.post('/api/books', { data: { title, genre: '仙侠', tone: '测试', promise: '测试承诺' } });
+  const res = await ctx.post('/api/books', {
+    data: { title, genre: '仙侠', tone: '测试', promise: '测试承诺', targetChapterLength: options.targetChapterLength },
+  });
   const body = await res.json();
   await ctx.dispose();
   return body.id as number;
@@ -40,10 +42,13 @@ export function seedSuspension(bookId: number, idx: number, count: number): void
       wordCount: 100,
       insufficient: false,
     });
+    // 草稿 241 字：默认目标章长 3000 的字数轮（#169）带外会建篇幅挂起干扰批量放行
+    // 断言——配合用例侧 targetChapterLength=300（带 180~450）使正文落带内
+    const draftContent = '这一章的正文草稿，供放行后续跑提交。' + '后续情节继续推进，节奏平稳。'.repeat(16);
     db.prepare(
       `INSERT INTO pipeline_runs (book_id, idx, stage, status, attempts, error, draft_content, fix_rounds, detection_report, semantic_report)
        VALUES (?, ?, 'fix', 'suspended', 3, NULL, ?, 2, ?, ?)`
-    ).run(bookId, idx, '这一章的正文草稿，供放行后续跑提交。', detectionReport, JSON.stringify({ conflicts: [] }));
+    ).run(bookId, idx, draftContent, detectionReport, JSON.stringify({ conflicts: [] }));
     for (let i = 0; i < count; i++) {
       db.prepare(
         `INSERT INTO pipeline_suspensions (book_id, idx, source, title, reason, detail, round, status)

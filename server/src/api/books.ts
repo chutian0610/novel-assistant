@@ -14,6 +14,8 @@ import {
   type BookRecord,
   type BookWriteInput,
   type MaterialOverrides,
+  TARGET_CHAPTER_LENGTH_MIN,
+  TARGET_CHAPTER_LENGTH_MAX,
 } from '../books/store';
 import type { DB } from '../db/open';
 import { deleteChapterBlockEmbeddingsByBook } from '../embeddings/store';
@@ -43,6 +45,13 @@ const bookCreateSchema = z
     promise: contractRules.promise.default(''),
     plannedVolumes: z.number().int().min(1, '规划卷数至少为 1').max(200, '规划卷数过多').nullable().optional(),
     arcPlan: z.string().trim().max(2000, '主线弧过长').default(''),
+    targetChapterLength: z
+      .number()
+      .int()
+      .min(TARGET_CHAPTER_LENGTH_MIN, `目标章长至少为 ${TARGET_CHAPTER_LENGTH_MIN} 字`)
+      .max(TARGET_CHAPTER_LENGTH_MAX, `目标章长至多为 ${TARGET_CHAPTER_LENGTH_MAX} 字`)
+      .nullable()
+      .optional(),
   })
   .strict();
 
@@ -54,6 +63,13 @@ const bookPatchSchema = z
     promise: contractRules.promise.optional(),
     plannedVolumes: z.number().int().min(1, '规划卷数至少为 1').max(200, '规划卷数过多').nullable().optional(),
     arcPlan: z.string().trim().max(2000, '主线弧过长').optional(),
+    targetChapterLength: z
+      .number()
+      .int()
+      .min(TARGET_CHAPTER_LENGTH_MIN, `目标章长至少为 ${TARGET_CHAPTER_LENGTH_MIN} 字`)
+      .max(TARGET_CHAPTER_LENGTH_MAX, `目标章长至多为 ${TARGET_CHAPTER_LENGTH_MAX} 字`)
+      .nullable()
+      .optional(),
   })
   .strict()
   .refine((patch) => Object.keys(patch).length > 0, '至少提供一个要更新的字段');

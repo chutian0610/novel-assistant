@@ -162,13 +162,16 @@ export type TestBook = import('../src/books/store').BookRecord;
 /** 通过 API 预置一本书（书契约元数据：题材/基调/承诺） */
 export async function seedBook(
   request: TestEnv['request'],
-  overrides: Partial<Pick<TestBook, 'title' | 'genre' | 'tone' | 'promise'>> = {}
+  overrides: Partial<Pick<TestBook, 'title' | 'genre' | 'tone' | 'promise' | 'targetChapterLength'>> = {}
 ): Promise<TestBook> {
   const res = await request.post('/api/books', {
     title: '北境玄天录',
     genre: '东方玄幻',
     tone: '热血爽文',
     promise: '主角稳步升级，无虐主，伏笔必回收',
+    // 目标章长 300 → 字数容忍带 180~450：夹具正文（PASS_TEXT 运行时 225 字等）全部落带内，
+    // 字数轮（#169）不在既有用例中触发；字数轮自身行为由超长夹具的专项用例覆盖
+    targetChapterLength: 300,
     ...overrides,
   });
   if (res.status !== 201) throw new Error(`预置书失败：${res.status} ${JSON.stringify(res.body)}`);

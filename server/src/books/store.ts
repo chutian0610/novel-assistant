@@ -12,6 +12,8 @@ export interface BookRecord {
   plannedVolumes: number | null;
   /** 主线弧文本：贯穿全书的主线冲突与收束思路；'' = 未填 */
   arcPlan: string;
+  /** 目标章长（#169）：单章正文篇幅约定（字）；null = 用默认 3000 */
+  targetChapterLength: number | null;
   materialCount: number;
   createdAt: string;
   updatedAt: string;
@@ -24,6 +26,7 @@ export interface BookWriteInput {
   promise: string;
   plannedVolumes?: number | null;
   arcPlan?: string;
+  targetChapterLength?: number | null;
 }
 
 /** 书内覆写补丁：按键遮蔽全局素材的同名字段，不回写全局库（形状同共享的素材字段补丁） */
@@ -49,6 +52,7 @@ interface BookRow {
   promise: string;
   planned_volumes: number | null;
   arc_plan: string;
+  target_chapter_length: number | null;
   material_count: number;
   created_at: string;
   updated_at: string;
@@ -63,6 +67,12 @@ interface BookMaterialRow {
 }
 
 const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+
+/** 目标章长默认值（#169）：书契约未显式约定时的正文篇幅目标（字） */
+export const DEFAULT_TARGET_CHAPTER_LENGTH = 3000;
+/** 目标章长合法区间（#169 review P2-1）：zod 校验与 AI 起草 clamp 共用，防三处手写漂移 */
+export const TARGET_CHAPTER_LENGTH_MIN = 300;
+export const TARGET_CHAPTER_LENGTH_MAX = 20000;
 
 // ---------- 书：查询 ----------
 
@@ -93,9 +103,9 @@ export function getBook(db: DB, id: number): BookRecord | null {
 export function createBook(db: DB, input: BookWriteInput): BookRecord {
   const info = db
     .prepare(
-      'INSERT INTO books (title, genre, tone, promise, planned_volumes, arc_plan) VALUES (?, ?, ?, ?, ?, ?)'
+      'INSERT INTO books (title, genre, tone, promise, planned_volumes, arc_plan, target_chapter_length) VALUES (?, ?, ?, ?, ?, ?, ?)'
     )
-    .run(input.title, input.genre, input.tone, input.promise, input.plannedVolumes ?? null, input.arcPlan ?? '');
+    .run(input.title, input.genre, input.tone, input.promise, input.plannedVolumes ?? null, input.arcPlan ?? '', input.targetChapterLength ?? null);
   return getBook(db, Number(info.lastInsertRowid))!;
 }
 
@@ -103,7 +113,7 @@ export function updateBook(db: DB, id: number, patch: Partial<BookWriteInput>): 
   const existing = getBook(db, id);
   if (!existing) return null;
   db.prepare(
-    `UPDATE books SET title = ?, genre = ?, tone = ?, promise = ?, planned_volumes = ?, arc_plan = ?, updated_at = ${NOW} WHERE id = ?`
+    `UPDATE books SET title = ?, genre = ?, tone = ?, promise = ?, planned_volumes = ?, arc_plan = ?, target_chapter_length = ?, updated_at = ${NOW} WHERE id = ?`
   ).run(
     patch.title ?? existing.title,
     patch.genre ?? existing.genre,
@@ -111,6 +121,7 @@ export function updateBook(db: DB, id: number, patch: Partial<BookWriteInput>): 
     patch.promise ?? existing.promise,
     patch.plannedVolumes !== undefined ? patch.plannedVolumes : existing.plannedVolumes,
     patch.arcPlan !== undefined ? patch.arcPlan : existing.arcPlan,
+    patch.targetChapterLength !== undefined ? patch.targetChapterLength : existing.targetChapterLength,
     id
   );
   return getBook(db, id);
@@ -208,6 +219,7 @@ function toBookRecord(row: BookRow): BookRecord {
     promise: row.promise,
     plannedVolumes: row.planned_volumes,
     arcPlan: row.arc_plan,
+    targetChapterLength: row.target_chapter_length,
     materialCount: row.material_count,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

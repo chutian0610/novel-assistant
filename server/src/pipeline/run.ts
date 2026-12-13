@@ -1,4 +1,4 @@
-import { getBook, touchBook } from '../books/store';
+import { DEFAULT_TARGET_CHAPTER_LENGTH, getBook, getBookMaterial, touchBook } from '../books/store';
 import type { DB } from '../db/open';
 import { RouteNotConfiguredError } from '../llm/routed';
 import { resolveRoute } from '../llm/resolver';
@@ -50,11 +50,14 @@ export class PipelinePreconditionError extends Error {
  * 思考段可在 1.3k~13.7k+ tokens 间波动，预算紧了直接 502 空回复（验收发现 #10），故可配且默认给足 */
 const DRAFT_MAX_TOKENS = Number(process.env.DRAFT_MAX_TOKENS) || 32768;
 
-const DRAFT_SYSTEM_PROMPT = `你是网文作者。根据给定的书契约、本章大纲、出场角色运行时、事实快照与相关素材，写出本章正文。要求：
+/** draft system prompt：篇幅指令按书契约的目标章长动态生成（#169；默认 3000，CONTEXT.md 规格已改由契约约定） */
+function draftSystemPrompt(target: number): string {
+  return `你是网文作者。根据给定的书契约、本章大纲、出场角色运行时、事实快照与相关素材，写出本章正文。要求：
 - 只输出正文本身：不要输出章节标题、序号、小标题、说明或任何额外文字。
-- 篇幅 2000-4000 字。
+- 篇幅约 ${target} 字：在完整容纳本章大纲剧情的前提下贴近此目标，不要注水凑字数，也不要为省字数砍剧情；若本章大纲的剧情量明显超出目标容量，收束到关键节点、把余下剧情留待后续章。
 - 遵守书契约的题材与基调，按本章大纲推进剧情，人物言行与角色运行时保持一致。
 - 事实快照（人物关系、时间轴、伏笔账本）是前文既定事实：不得改写已发生事件（人物、动作、结果须与时间轴一致），不得与最新角色状态矛盾；伏笔按账本计划推进，不得提前揭底或变更兑现方式。`;
+}
 
 export interface PipelineResult {
   /** commit 完成返回章节；挂起（闸门未过）返回 null */
@@ -66,7 +69,9 @@ export interface PipelineResult {
 /** 启动或续跑指定章的生成管线，返回 commit 后的章节、运行状态与快照（挂起时章节为 null） */
 export async function runChapterPipeline(db: DB, llm: LLMProvider, bookId: number, idx: number): Promise<PipelineResult> {
   // API 层已 requireBook；防御性兜底
-  if (!getBook(db, bookId)) throw new Error(`书 ${bookId} 不存在（应先由 API 层 404 拦截）`);
+  const book = getBook(db, bookId);
+  if (!book) throw new Error(`书 ${bookId} 不存在（应先由 API 层 404 拦截）`);
+  const targetLength = book.targetChapterLength ?? DEFAULT_TARGET_CHAPTER_LENGTH;
 
   const existing = getRun(db, bookId, idx);
   // 前置校验约束一切「将要执行 prepare」的启动（新启动 / 重新生成 / 无视图续跑）；
@@ -92,6 +97,7 @@ export async function runChapterPipeline(db: DB, llm: LLMProvider, bookId: numbe
       draftContent: null,
       fixRounds: 0,
       semanticFixRounds: 0,
+      lengthFixRounds: 0,
       detectionReport: null,
       semanticReport: null,
     });
@@ -122,7 +128,7 @@ export async function runChapterPipeline(db: DB, llm: LLMProvider, bookId: numbe
     try {
       if (!resolveRoute(db, 'draft')) throw new RouteNotConfiguredError('draft');
       const result = await llm.complete('draft', {
-        messages: buildDraftMessages(view),
+        messages: buildDraftMessages(view, targetLength),
         temperature: 0.8,
         maxTokens: DRAFT_MAX_TOKENS,
       });
@@ -174,12 +180,12 @@ function locateApprovedOutline(db: DB, bookId: number, idx: number): FlatChapter
 }
 
 /** 注入视图 → draft prompt：各层标题为节头，逐条注入文本 */
-function buildDraftMessages(view: InjectionView): ChatMessage[] {
+function buildDraftMessages(view: InjectionView, targetLength: number): ChatMessage[] {
   const sections = view.layers
     .filter((layer) => layer.items.length > 0)
     .map((layer) => `【${layer.label}】\n${layer.items.map((item) => item.text).join('\n')}`);
   return [
-    { role: 'system', content: DRAFT_SYSTEM_PROMPT },
+    { role: 'system', content: draftSystemPrompt(targetLength) },
     { role: 'user', content: sections.join('\n\n') },
   ];
 }
