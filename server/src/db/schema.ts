@@ -593,4 +593,23 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE llm_providers ADD COLUMN models_json TEXT NOT NULL DEFAULT '[]';
   `,
+
+  // v23：拆书任务后台化（#124）——抽取循环脱离 HTTP 请求（照抄 #67 正文跑批模式：202 立即
+  // 返回，GET 轮询，POST 停止写 stopping，worker 在批间优雅停）。部分唯一索引硬保证单书单
+  // 活跃任务（并发发起第二个 INSERT 直接违反约束 → 409，#121 TOCTOU 教训的库级兜底）。
+  // 失败章即收尾（语义同旧前端循环），重发新任务续跑；断点仍在 reference_chapters.extract_status。
+  `
+  CREATE TABLE reference_extract_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reference_id INTEGER NOT NULL REFERENCES reference_books(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'stopping', 'done', 'interrupted')),
+    stop_message TEXT,
+    summary TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    finished_at TEXT
+  );
+
+  CREATE INDEX idx_reference_extract_runs_ref ON reference_extract_runs(reference_id, status);
+  CREATE UNIQUE INDEX idx_reference_extract_runs_active ON reference_extract_runs(reference_id) WHERE status IN ('running', 'stopping');
+  `,
 ];

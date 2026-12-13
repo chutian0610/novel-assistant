@@ -99,3 +99,27 @@ test('拆书详情页：他处变更自动刷新，抽完停轮（#118）', asyn
     await ctx.dispose();
   }
 });
+
+/** 拆书后台化（#124）：发起走 202 + 服务端 worker,e2e 实例无 LLM → 任务 failed 收尾,错误信息数秒内可见;
+ * 收尾后「开始抽取」按钮恢复(不残留抽取中),可直接重试 */
+test('拆书发起后台任务：无 LLM 时任务失败可见、按钮恢复可重试（#124）', async ({ page }) => {
+  const ctx = await api();
+  const txt = ['序章', '雪夜。'].join('\n');
+  const book = await (await ctx.post('/api/references?format=txt&title=e2e后台任务书', { data: Buffer.from(txt, 'utf-8') })).json();
+
+  try {
+    await page.goto(`/#/references/${book.id}`);
+    await expect(page.getByText('已抽取 0 章')).toBeVisible();
+
+    await page.getByRole('button', { name: '开始逐章抽取' }).click();
+    // worker failed 收尾(路由未配置) → 汇总文案可见
+    await expect(page.getByText(/抽取任务失败/)).toBeVisible({ timeout: 10_000 });
+    // 收尾后发起按钮恢复
+    await expect(page.getByRole('button', { name: '开始逐章抽取' })).toBeVisible();
+    // 详情/列表不残留「抽取中」
+    await expect(page.getByText('抽取中')).toHaveCount(0);
+  } finally {
+    await ctx.delete(`/api/references/${book.id}`);
+    await ctx.dispose();
+  }
+});

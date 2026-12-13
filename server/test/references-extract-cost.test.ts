@@ -9,7 +9,7 @@ import {
   type LLMProvider,
   type TaskType,
 } from '../src/llm/types';
-import { configureRoute, createTestApp, extractResult, seedReference } from './helpers';
+import { configureRoute, createTestApp, extractResult, runExtractTask, seedReference } from './helpers';
 
 const SKELETON_PAYLOAD = {
   pacingCurve: '黄金三章开局，随后放缓',
@@ -52,9 +52,8 @@ it('超长章正文截取前 4000 字进 prompt 并如实标注；短章全文�
   ]);
   env.llm.script.respondSequence = { extract: [extractResult([]), extractResult([])] };
 
-  const run = await env.request.post(`/api/references/${reference.id}/extract`, { limit: 2 });
-  expect(run.status).toBe(200);
-  expect(run.body.failed).toEqual([]);
+  const run = await runExtractTask(env.request, reference.id);
+  expect(run.summary?.failedChapters).toEqual([]);
   expect(env.llm.calls).toHaveLength(2);
 
   const longPrompt = env.llm.calls[0]!.req.messages.map((m) => m.content).join('\n');

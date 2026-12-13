@@ -384,6 +384,20 @@
 
 **CHECK 枚举**：`extract_status IN ('pending', 'done')`
 
+## reference_extract_runs
+
+| 列 | 类型 | NOT NULL | 默认值 | PK |
+|---|---|---|---|---|
+| id | INTEGER |  |  | ✓ |
+| reference_id | INTEGER | ✓ |  |  |
+| status | TEXT | ✓ | 'running' |  |
+| stop_message | TEXT |  |  |  |
+| summary | TEXT |  |  |  |
+| created_at | TEXT | ✓ | strftime('%Y-%m-%dT%H:%M:%fZ', 'now') |  |
+| finished_at | TEXT |  |  |  |
+
+**CHECK 枚举**：`status IN ('running', 'stopping', 'done', 'interrupted')`
+
 ## tags
 
 | 列 | 类型 | NOT NULL | 默认值 | PK |
@@ -434,5 +448,7 @@
 - `CREATE INDEX idx_pipeline_suspensions_book ON pipeline_suspensions(book_id, idx, status)`
 - `CREATE INDEX idx_radar_marks_chapter ON radar_marks(book_id, idx)`
 - `CREATE INDEX idx_reference_chapters_ref ON reference_chapters(reference_id)`
+- `CREATE UNIQUE INDEX idx_reference_extract_runs_active ON reference_extract_runs(reference_id) WHERE status IN ('running', 'stopping')`
+- `CREATE INDEX idx_reference_extract_runs_ref ON reference_extract_runs(reference_id, status)`
 - `CREATE INDEX idx_timeline_events_book ON timeline_events(book_id)`
 - `CREATE INDEX idx_volumes_book ON volumes(book_id)`

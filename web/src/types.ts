@@ -317,6 +317,26 @@ export interface ReferenceDetail extends ReferenceBook {
   chapters: ReferenceChapter[];
 }
 
+/** 拆书任务汇总。与 server ExtractTaskSummary 同构（镜像副本，改形状须两侧同步） */
+export interface ExtractTaskSummary {
+  processedChapters: number;
+  failedChapters: { chapterId: number; chapterTitle: string; error: string }[];
+  stoppedReason: 'completed' | 'failed' | 'stopped';
+  errorMessage: string | null;
+  elapsedMs: number;
+}
+
+export interface ExtractRunResponse {
+  run: {
+    id: number;
+    status: 'running' | 'stopping' | 'done' | 'interrupted';
+    stopMessage: string | null;
+    summary: ExtractTaskSummary | null;
+    createdAt: string;
+    finishedAt: string | null;
+  } | null;
+}
+
 export interface ReferenceListResponse {
   items: ReferenceBook[];
   total: number;
@@ -365,12 +385,6 @@ export interface ExtractionItem {
 export interface ExtractionListResponse {
   items: ExtractionItem[];
   total: number;
-}
-
-export interface ExtractRunResult {
-  processed: { chapterId: number; chapterTitle: string; itemCount: number }[];
-  failed: { chapterId: number; chapterTitle: string; error: string }[];
-  remaining: number;
 }
 
 // ---- 注入视图（与 server/src/packing/pack.ts 为镜像副本，增删字段须两处同步） ----
