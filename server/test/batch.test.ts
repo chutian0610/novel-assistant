@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { FakeLLM } from '../src/llm/fake';
 import type { FakeLLMScript } from '../src/llm/fake';
 import { draftResult, FAIL_TEXT, PASS_TEXT, semanticResult, STILL_BAD_REWRITE } from './text-fixtures';
+import { settleAllOrphanBatchRuns } from '../src/pipeline/batch-runner';
 import type { ChatRequest, ChatResult, TaskType } from '../src/llm/types';
 import {
   batchAndWait,
@@ -401,6 +402,28 @@ it('活跃任务互斥：任务进行中，batch 与单章 generate 都 409（#6
 
   llm.release();
   await waitSettled(env, bookId);
+});
+
+it('启动清理 batch_runs 孤儿行：重启后纯 API 连跑不再 409（#159）', async () => {
+  const llm = new FakeLLM({
+    respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]), extract: extractResult(EXTRACT_PAYLOAD) },
+  });
+  const { env, bookId } = await seedBatchBook(llm, 2);
+  await setConfig(env.request, { mode: 'auto', autoRunLimit: 2 });
+  // 上一进程遗留的 running 行（带中断章号）——启动清理后必须放行连跑
+  env.db
+    .prepare("INSERT INTO batch_runs (book_id, scope, status, current_idx) VALUES (?, 'batch', 'running', 2)")
+    .run(bookId);
+
+  expect(settleAllOrphanBatchRuns(env.db)).toBe(1);
+  const row = env.db.prepare('SELECT status, stop_message FROM batch_runs WHERE book_id = ?').get(bookId);
+  expect(row).toMatchObject({ status: 'interrupted', stop_message: '进程重启中断（中断于第 2 章）' });
+
+  // 纯 API 发起（无任何先导 GET）：requireNoActiveTask 不再 409
+  const post = await env.request.post(`/api/books/${bookId}/chapters/batch-generate`, {});
+  expect(post.status).toBe(202);
+  const done = await waitSettled(env, bookId);
+  expect(done.status).toBe('done');
 });
 
 it('进程重启的孤儿任务行：GET 轮询时惰性标 interrupted（#67）', async () => {
