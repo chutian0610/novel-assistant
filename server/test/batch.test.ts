@@ -252,7 +252,7 @@ it('同书互斥：存在 running/suspended 运行记录时 batch 拒绝 409（i
   expect(JSON.stringify(res.body)).toContain('挂起待裁决');
 
   // 陈旧 running（updated_at 超过 10 分钟）是进程中断断点，放行续跑而非拒绝。
-  // 夹具必须用与生产一致的 ISO 写入格式（strftime %T 分隔）——datetime('now') 的空格
+  // 夹具必须用与生产一致的 ISO 写入格式（字面 'T' 分隔）——datetime('now') 的空格
   // 格式与 ISO 文本比较时恰好恒判旧，掩盖过阈值比较的格式错位 bug（#157）
   env.db
     .prepare("UPDATE pipeline_runs SET status = 'running', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 minutes') WHERE book_id = ? AND idx = 2")
