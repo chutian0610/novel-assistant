@@ -420,6 +420,21 @@ export const METRIC_KEY_LABELS: Record<MetricKey, string> = {
   semanticSmoothness: '语义平滑',
 };
 
+/** 8 维提示语（D7 #73 F27）：表头 tooltip——这维度测什么、偏离了读感如何 */
+export const METRIC_KEY_HINTS: Record<MetricKey, string> = {
+  trigramRepetition: '句内用词重复度。偏高读起来像「复读机」，是最重的 AI 痕迹信号，权重最高。',
+  sentenceLengthCV: '句子长短的波动。AI 行文句长均匀；波动更大更像人写的，过低会被扣分。',
+  lexicalDiversity: '用词丰富度。偏低说明翻来覆去用同一批词，读感单调。',
+  templatePhrase: '「只见…不见…」「宛如…一般」等套话密度。套话越多 AI 味越重。',
+  punctuationCV: '标点使用的节奏变化。AI 标点过于规整；自然文更有顿挫。',
+  dialogueRatio: '对白占正文比例。过高（对话推剧情）或过低（全程叙述）都偏离常见网文节奏。',
+  emotionDensity: '情绪词密度。过高像「堆情绪」，过淡则缺乏代入感。',
+  semanticSmoothness: '相邻句子衔接的平滑度波动。AI 过渡太顺滑，人写的衔接更有跳跃。',
+};
+
+/** AI 倾向分预警线（D7 #73 F34）：> 20 视为痕迹偏高需关注；验收口径而非平台标准 */
+export const ADJUSTED_SCORE_WARN_THRESHOLD = 20;
+
 /** 加权权重（与 server 同源固化；权重序：重复>句长>词汇>模板>标点>对白>情绪>语义） */
 export const METRIC_WEIGHTS: Record<MetricKey, number> = {
   trigramRepetition: 0.25,

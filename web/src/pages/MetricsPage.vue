@@ -4,7 +4,14 @@ import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
 import BookNav from '../components/BookNav.vue';
 import type { Book, ChapterMetrics, ChapterMetricsResponse, MetricKey, PipelineSettings, RadarResponse, SimilarityReport, ThrillType } from '../types';
-import { HOOK_RATING_LABELS, METRIC_KEY_LABELS, METRIC_KEYS, THRILL_TYPE_LABELS } from '../types';
+import {
+  ADJUSTED_SCORE_WARN_THRESHOLD,
+  HOOK_RATING_LABELS,
+  METRIC_KEY_HINTS,
+  METRIC_KEY_LABELS,
+  METRIC_KEYS,
+  THRILL_TYPE_LABELS,
+} from '../types';
 
 const route = useRoute();
 const bookId = computed(() => Number(route.params.id));
@@ -144,7 +151,7 @@ onMounted(load);
           <div v-for="item in items" :key="item.idx" class="metrics-row">
             <span class="metrics-row-label">第{{ item.idx }}章{{ item.title ? ` ${item.title}` : '' }}</span>
             <div class="metrics-bar">
-              <div class="metrics-bar-fill" :class="{ 'metrics-bar-bad': item.adjustedScore > 20 }" :style="{ width: percent(item.adjustedScore) }"></div>
+              <div class="metrics-bar-fill" :class="{ 'metrics-bar-bad': item.adjustedScore > ADJUSTED_SCORE_WARN_THRESHOLD }" :style="{ width: percent(item.adjustedScore) }"></div>
             </div>
             <span class="metrics-row-value">{{ item.adjustedScore }}</span>
             <span class="muted small">{{ item.wordCount }} 字 · {{ formatTime(item.updatedAt) }}</span>
@@ -162,14 +169,14 @@ onMounted(load);
             <thead>
               <tr>
                 <th>章</th>
-                <th>倾向分</th>
-                <th v-for="key in METRIC_KEYS" :key="key">{{ METRIC_KEY_LABELS[key] }}</th>
+                <th title="加权 AI 倾向分（0~100，乘置信度）：超过 20 视为痕迹偏高需关注（验收口径）">倾向分</th>
+                <th v-for="key in METRIC_KEYS" :key="key" :title="METRIC_KEY_HINTS[key]">{{ METRIC_KEY_LABELS[key] }}</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="item in items" :key="item.idx">
                 <td>第{{ item.idx }}章</td>
-                <td :class="{ 'ok-text': item.adjustedScore <= 20, 'error-text': item.adjustedScore > 20 }">
+                <td :class="{ 'ok-text': item.adjustedScore <= ADJUSTED_SCORE_WARN_THRESHOLD, 'error-text': item.adjustedScore > ADJUSTED_SCORE_WARN_THRESHOLD }">
                   {{ item.adjustedScore }}
                 </td>
                 <td v-for="key in METRIC_KEYS" :key="key">

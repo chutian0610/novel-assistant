@@ -269,8 +269,8 @@ onMounted(load);
       <RouterLink :to="`/books/${bookId}`" class="muted small">← 返回书详情</RouterLink>
       <h1>写作台<template v-if="book"> · {{ book.title }}</template></h1>
       <p class="page-sub">
-        单章生成走 prepare→draft→commit 管线：前置校验须有已批准章纲，每阶段落盘，中断后从断点续跑、不重复调用模型；
-        commit 单事务落盘正文、版本快照与滚动摘要。verify/fix 检测闭环在后续工单接入。
+        在这里逐章精修：选章、改稿、保存即出快照（可随时回退）。生成新章前需先在两级大纲批准章纲；
+        生成需要几分钟且关页不停，批量连跑请到跑批页。检测指标会在侧栏随保存更新。
       </p>
     </header>
 
