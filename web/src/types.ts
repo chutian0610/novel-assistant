@@ -116,6 +116,15 @@ export interface TagCount {
 
 // ---- 书架（与 server/src/books/store.ts 为镜像副本，增删字段须两处同步） ----
 
+/** 契约 AI 起草响应（issue #135）——与 server/src/books/contract-draft.ts ContractDraftResult 为镜像副本，增删字段须两处同步 */
+export interface ContractDraftResponse {
+  genre: string;
+  tone: string;
+  promise: string;
+  /** 产出草案的生效模型 */
+  model: string;
+}
+
 export interface Book {
   id: number;
   title: string;

@@ -55,7 +55,7 @@ export async function draftBookContract(llm: LLMProvider, ctx: ContractDraftCont
 }
 
 /** 解析 LLM 响应：容忍代码围栏与前后杂讯；三字段任一缺失视为整体失败 */
-export function parseDraft(content: string): ContractDraft {
+function parseDraft(content: string): ContractDraft {
   const parsed = parseLooseJson(content);
   if (!parsed) throw new ContractDraftError(`LLM 响应不是合法的契约草案 JSON：${content.slice(0, 80)}`);
   const draft = sanitizeDraft(parsed);

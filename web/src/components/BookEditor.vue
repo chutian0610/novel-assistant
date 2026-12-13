@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, computed, reactive, ref } from 'vue';
 import { api, errorMessage } from '../api';
-import type { Book } from '../types';
+import type { Book, ContractDraftResponse } from '../types';
 import { useModal } from '../composables/useModal';
 
 // D8 #74（F32）：Esc 关闭 + 初始焦点 + Tab 圈禁（组件由父级 v-if 控制，挂载即打开）
@@ -36,7 +36,7 @@ async function draftContract() {
   drafting.value = true;
   error.value = null;
   try {
-    const draft = await api.post<{ genre: string; tone: string; promise: string }>('/api/books/contract-draft', {
+    const draft = await api.post<ContractDraftResponse>('/api/books/contract-draft', {
       idea: idea.value,
       title: form.title,
       genre: form.genre,

@@ -19,6 +19,7 @@ import type { DB } from '../db/open';
 import { deleteChapterBlockEmbeddingsByBook } from '../embeddings/store';
 import { getMaterial } from '../materials/store';
 import { resolveRoute } from '../llm/resolver';
+import { RouteNotConfiguredError } from '../llm/routed';
 import type { LLMProvider } from '../llm/types';
 import { ContractDraftError, draftBookContract } from '../books/contract-draft';
 import { HttpError } from './errors';
@@ -68,23 +69,27 @@ const contractDraftSchema = z
   })
   .strict();
 
+/** 契约起草错误 → HTTP 的映射（口径同 outlines/references 路由组）：路由未配置 → 409，LLM 产出不合法 → 502 */
+function mapContractDraftError(cause: unknown): unknown {
+  if (cause instanceof RouteNotConfiguredError) return new HttpError(409, cause.message);
+  if (cause instanceof ContractDraftError) return new HttpError(502, cause.message);
+  return cause;
+}
+
 /** 设置与素材之外的第三组路由：书架（书 CRUD）+ 书内素材引用（引用/覆写/移除）+ 契约 AI 起草（#135） */
 export function booksRoutes(deps: { db: DB; llm: LLMProvider }) {
   const { db, llm } = deps;
   const app = new Hono();
 
   // 契约 AI 起草（issue #135）：无状态单草案，作者确认/修改后经 POST /books 落库；
-  // 路由未配置 → 409（文案与 RouteNotConfiguredError 同口径），LLM 产出不合法 → 502
+  // 预检与 provider 内部都可能抛 RouteNotConfiguredError，统一走映射兜 409
   app.post('/books/contract-draft', async (c) => {
-    const input = parseBody(contractDraftSchema, await readJson(c));
-    if (!resolveRoute(db, 'outline')) {
-      throw new HttpError(409, '任务「outline」尚未配置可用的模型路由（缺供应商或已停用）');
-    }
     try {
+      const input = parseBody(contractDraftSchema, await readJson(c));
+      if (!resolveRoute(db, 'outline')) throw new RouteNotConfiguredError('outline');
       return c.json(await draftBookContract(llm, input));
     } catch (cause) {
-      if (cause instanceof ContractDraftError) throw new HttpError(502, cause.message);
-      throw cause;
+      throw mapContractDraftError(cause);
     }
   });
 
