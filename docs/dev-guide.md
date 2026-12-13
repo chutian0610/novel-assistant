@@ -113,6 +113,7 @@ const llm = new FakeLLM({
 | 镜像 | 位置 |
 | --- | --- |
 | 后端各 store 的 Record/视图类型 ↔ 前端类型 | `server/src/*/store.ts` ↔ `web/src/types.ts` |
+| 供应商形状（不走 store.ts） | `server/src/api/settings.ts` 的 `ProviderRow`/`toProviderJson` ↔ `web/src/types.ts` 的 `Provider` |
 | 素材 payload 字段定义 | server 端 `payloadSchemas` ↔ `web/src/materialSchema.ts` |
 
 另有一条**测试强制**的纪律（`server/test/architecture.test.ts` 静态扫描）：除 `server/src/llm/openai.ts` 白名单外，`server/src` 任何文件出现 `fetch(`、`from 'openai'`、`axios`、`undici` 即测试失败。要发起新的外部调用，加到 `openai.ts` 或经 `LLMProvider` 接缝扩展。

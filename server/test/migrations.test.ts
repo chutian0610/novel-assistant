@@ -61,3 +61,24 @@ it('v20：新库直接跑迁移后 provider 默认 chat、可插入 embedding', 
   expect(row.kind).toBe('embedding');
   db.close();
 });
+
+it('v22：存量供应商 models_json 默认空列表，行数据不丢（#99）', () => {
+  const db = migrateTo(22 - 1); // 跑到 v21
+  const id = Number(
+    db.prepare("INSERT INTO llm_providers (name, base_url, api_key, model, kind, enabled) VALUES ('存量', 'http://x/v1', '', 'chat-m', 'chat', 1)").run().lastInsertRowid
+  );
+  expect(Number(db.pragma('user_version', { simple: true }))).toBe(21);
+
+  // 与 open.ts 迁移器一致：逐段事务执行（对齐 v20 用例范式）
+  db.transaction(() => {
+    db.exec(MIGRATIONS[21]!);
+    db.pragma('user_version = 22');
+  })();
+
+  const row = db.prepare('SELECT * FROM llm_providers WHERE id = ?').get(id) as { name: string; base_url: string; model: string; models_json: string };
+  expect(row.name).toBe('存量');
+  expect(row.base_url).toBe('http://x/v1');
+  expect(row.model).toBe('chat-m');
+  expect(row.models_json).toBe('[]');
+  db.close();
+});

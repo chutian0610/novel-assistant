@@ -106,6 +106,14 @@ function providersFor(task: TaskType): Provider[] {
   return props.providers.filter((p) => (p.kind === 'embedding') === needEmbedding);
 }
 
+/** #99：所指供应商的持久化模型列表（未指派或列表为空返回 null → 覆写模型保持手填） */
+function modelsFor(task: TaskType): string[] | null {
+  const pid = rows[task]?.draft.providerId;
+  if (pid === null || pid === undefined) return null;
+  const provider = props.providers.find((p) => p.id === pid);
+  return provider && provider.models.length > 0 ? provider.models : null;
+}
+
 /** F24：行草稿与服务端快照比对（整块保存按钮的 dirty 圆点用） */
 function isDirty(task: TaskType): boolean {
   const snapshot = serverSnapshot.get(task);
@@ -174,7 +182,21 @@ function resultText(task: TaskType): string {
               {{ providerLabel(provider) }}
             </option>
           </select>
+          <select
+            v-if="modelsFor(task)"
+            v-model="rows[task].draft.model"
+            class="select route-model"
+            :aria-label="`任务 ${TASK_LABELS[task]} 的覆写模型`"
+          >
+            <option value="">覆写模型：留空用默认</option>
+            <option v-if="rows[task].draft.model.trim() && !(modelsFor(task) ?? []).includes(rows[task].draft.model.trim())" :value="rows[task].draft.model.trim()">
+              {{ rows[task].draft.model.trim() }}（当前值，不在列表中）
+            </option>
+            <!-- 渲染层去重兜底：列表正常来自拉取端（已去重），API 直写可能带重复项，防 v-for 重复 key -->
+            <option v-for="m in [...new Set(modelsFor(task) ?? [])]" :key="m" :value="m">{{ m }}</option>
+          </select>
           <input
+            v-else
             v-model="rows[task].draft.model"
             class="input route-model"
             type="text"

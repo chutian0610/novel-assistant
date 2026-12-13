@@ -32,10 +32,16 @@ const fetchedModels = ref<string[] | null>(null);
 const fetchModelError = ref<string | null>(null);
 const manualModel = ref(false);
 
+// openEdit 程序性装填库值也会触发 baseUrl watch，suppress 一次防预载列表被当作过期清掉
+let suppressModelListWatch = false;
 // baseUrl/apiKey 变更后已拉取的列表视为过期，清空防错配
 watch(
   () => [form.baseUrl, form.apiKey],
   () => {
+    if (suppressModelListWatch) {
+      suppressModelListWatch = false;
+      return;
+    }
     fetchedModels.value = null;
     fetchModelError.value = null;
     manualModel.value = false;
@@ -129,6 +135,11 @@ function openCreate() {
 
 function openEdit(provider: Provider) {
   editingId.value = provider.id;
+  // 仅在装填会触发 baseUrl/apiKey watch 时 suppress（Vue 对相同值赋值不触发，
+  // 无条件置位会在「取消→再编辑同一供应商」等路径残留，吞掉用户下一次真实编辑——#101 审查）
+  if (form.baseUrl !== provider.baseUrl || form.apiKey !== provider.apiKey) {
+    suppressModelListWatch = true;
+  }
   Object.assign(form, {
     name: provider.name,
     baseUrl: provider.baseUrl,
@@ -137,8 +148,9 @@ function openEdit(provider: Provider) {
     kind: provider.kind,
     enabled: provider.enabled,
   });
+  // 预载库中已保存的模型列表为表单态：直接保存不抹列表，重拉后保存即刷新（#99）
+  fetchedModels.value = provider.models.length > 0 ? provider.models : null;
   formError.value = null;
-  fetchedModels.value = null;
   fetchModelError.value = null;
   manualModel.value = false;
   connResult.value = null;
@@ -154,7 +166,8 @@ function cancelForm() {
 async function submitForm() {
   saving.value = true;
   formError.value = null;
-  const payload = { ...form };
+  // 模型列表随保存落库（#99）：null=本次未拉取（PATCH 语义=保留库中值，POST=空列表）
+  const payload = { ...form, models: fetchedModels.value ?? undefined };
   try {
     if (editingId.value === null) {
       await api.post('/api/settings/providers', payload);
@@ -213,7 +226,7 @@ async function remove(provider: Provider) {
             <select v-if="fetchedModels && !manualModel" v-model="form.model" class="select" aria-label="从服务拉取的模型列表">
               <option value="" disabled>请选择模型</option>
               <option v-if="form.model && !fetchedModels.includes(form.model)" :value="form.model">{{ form.model }}（当前值，不在列表中）</option>
-              <option v-for="m in fetchedModels" :key="m" :value="m">{{ m }}</option>
+              <option v-for="m in [...new Set(fetchedModels)]" :key="m" :value="m">{{ m }}</option>
             </select>
             <input v-else v-model="form.model" class="input" type="text" placeholder="如：deepseek-chat / bge-m3（ollama 嵌入）" />
             <button class="btn btn-ghost" type="button" :disabled="fetchingModels || form.baseUrl === ''" @click="fetchModels">
@@ -262,7 +275,7 @@ async function remove(provider: Provider) {
             <span class="badge">{{ PROVIDER_KIND_LABELS[provider.kind] }}</span>
           </div>
           <div class="muted small">{{ provider.baseUrl }}</div>
-          <div class="muted small">默认模型：{{ provider.model }}</div>
+          <div class="muted small">默认模型：{{ provider.model }}{{ provider.models.length > 0 ? ` · 模型列表 ${provider.models.length} 个` : '' }}</div>
         </div>
         <div class="provider-actions">
           <button class="btn btn-ghost" type="button" @click="openEdit(provider)">编辑</button>
