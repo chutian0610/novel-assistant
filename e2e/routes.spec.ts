@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 
 test('测试连通：有未保存修改时前端拦截提示，不发 /test 请求（#102）', async ({ page }) => {
   // 不预置数据：库里 outline 未指派供应商，若拦截失效将收到 409「尚未配置」文案，与前端指引文案互斥
+  // 依赖种子 outline enabled=1（schema.ts 种子行走列默认），否则 setChecked(false) 成 no-op
   await page.goto('/#/settings');
   const outlineRow = page.locator('.route-row').filter({ hasText: '大纲' });
 
