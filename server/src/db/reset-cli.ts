@@ -1,16 +1,16 @@
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 
 /**
  * 手动场景库的统一清理入口（测试场景：单测用临时库、e2e 由 e2e:server 脚本清理，均不经此处）。
  * 用法：npm run db:reset <dev|local|e2e|prod|all>
  */
+import { PRODUCTION_DB_PATH } from './paths';
+
 const SCOPES = {
   dev: 'data/dev.sqlite',
   local: 'data/local.sqlite',
   e2e: 'data/e2e.sqlite',
-  prod: path.join(os.homedir(), '.novel-assistant', 'data.sqlite'),
+  prod: PRODUCTION_DB_PATH,
 } as const;
 
 const arg = process.argv[2];
@@ -23,7 +23,7 @@ if (!arg || scopes.some((scope) => !(scope in SCOPES))) {
   local 手动仿真/验收库（data/local.sqlite）
   e2e   Playwright 冒烟库（data/e2e.sqlite）
   prod  生产库（~/.novel-assistant/data.sqlite，#110）
-all 不含 prod（生产库须显式 prod 清理）；库由各自启动流程按需重建（迁移自动跑）；清库前请先停掉使用它的前后端进程。`);
+all 不含 prod（生产库须显式 prod 清理）；prod 清理固定指向上述默认路径，以自定义 DB_PATH 启动的生产请手动清该路径；库由各自启动流程按需重建（迁移自动跑）；清库前请先停掉使用它的前后端进程。`);
   process.exit(1);
 }
 

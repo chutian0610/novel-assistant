@@ -1,9 +1,8 @@
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { createApp } from './app';
+import { PRODUCTION_DB_PATH } from './db/paths';
 import { openDatabase } from './db/open';
 import { createRoutedProvider } from './llm/routed';
 
@@ -11,8 +10,7 @@ import { createRoutedProvider } from './llm/routed';
 const port = Number(process.env.PORT ?? 8788);
 // 生产启动（npm start / serve.sh，NOVEL_ENV=production）默认库走用户主目录——数据与代码分离，
 // 不随项目 checkout 的清理/迁移丢数据（#110）；开发/隔离/e2e 维持仓库内 data/ 路径。显式 DB_PATH 永远优先。
-const productionDbPath = path.join(os.homedir(), '.novel-assistant', 'data.sqlite');
-const dbPath = process.env.DB_PATH ?? (process.env.NOVEL_ENV === 'production' ? productionDbPath : 'data/dev.sqlite');
+const dbPath = process.env.DB_PATH ?? (process.env.NOVEL_ENV === 'production' ? PRODUCTION_DB_PATH : 'data/dev.sqlite');
 const webDist = process.env.WEB_DIST ?? 'web/dist';
 
 const db = openDatabase(dbPath);
