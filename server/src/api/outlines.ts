@@ -1,11 +1,12 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { getLatestSkeletonReference } from '../books/store';
 import { requireBook } from './books';
 import type { DB } from '../db/open';
 import { resolveRoute } from '../llm/resolver';
 import { RouteNotConfiguredError } from '../llm/routed';
 import type { LLMProvider } from '../llm/types';
-import { expandChapterOutline, OutlineParseError } from '../outlines/expand';
+import { expandChapterOutline, OutlineParseError, proposeVolumes } from '../outlines/expand';
 import {
   createChapterOutline,
   createVolume,
@@ -49,7 +50,10 @@ function mapOutlineError(cause: unknown): unknown {
   return cause;
 }
 
-/** 第五组路由：两级大纲（卷纲/章纲 CRUD + 状态机 + 章纲 AI 多方案展开），LLM 走 outline 任务路由 */
+/** 卷方案参照骨骼的文本截断上限（骨骼为紧凑结构文本，远小于该预算） */
+const SKELETON_REF_MAX_CHARS = 4_000;
+
+/** 第五组路由：两级大纲（卷纲/章纲 CRUD + 状态机 + 章纲 AI 多方案展开 + 卷纲 AI 生成），LLM 走 outline 任务路由 */
 export function outlinesRoutes(deps: { db: DB; llm: LLMProvider }) {
   const { db, llm } = deps;
   const app = new Hono();
@@ -63,6 +67,42 @@ export function outlinesRoutes(deps: { db: DB; llm: LLMProvider }) {
   });
 
   // ---------- 卷纲 ----------
+
+  // 卷纲 AI 生成（issue #139）：3 方案对比挑选，采纳走下方建卷接口；
+  // 参照骨骼 = 本书引用的最新 skeleton 素材（无则不注入），借鉴节奏方法论但不复用专有名词
+  app.post('/books/:id/outlines/volume-proposals', async (c) => {
+    try {
+      const bookId = parseId(c.req.param('id'));
+      const book = requireBook(db, bookId, c.req.param('id'));
+      const { useRefSkeleton, hint } = parseBody(
+        z.object({ useRefSkeleton: z.boolean(), hint: z.string().trim().max(500, '作者要求过长').optional() }).strict(),
+        await readJson(c)
+      );
+      if (!resolveRoute(db, 'outline')) throw new RouteNotConfiguredError('outline');
+
+      const tree = getOutlineTree(db, bookId);
+      const existingVolumes = tree.volumes.map((volume) => ({
+        title: volume.title,
+        summary: volume.summary,
+        chapterCount: volume.chapters.length,
+      }));
+      // 参照文本 = 书内生效视图（含人工覆写）的正文 + payload 结构字段，注入前截断
+      let skeletonText: string | undefined;
+      if (useRefSkeleton) {
+        const reference = getLatestSkeletonReference(db, bookId);
+        if (reference) {
+          const payloadText = Object.entries(reference.effective.payload)
+            .filter(([, value]) => value.trim() !== '')
+            .map(([key, value]) => `${key}=${value}`)
+            .join('；');
+          skeletonText = [reference.effective.content, payloadText].filter((part) => part !== '').join('\n').slice(0, SKELETON_REF_MAX_CHARS);
+        }
+      }
+      return c.json(await proposeVolumes(llm, { book, existingVolumes, skeletonText, hint }));
+    } catch (cause) {
+      throw mapOutlineError(cause);
+    }
+  });
 
   app.post('/books/:id/outlines/volumes', async (c) => {
     const bookId = parseId(c.req.param('id'));

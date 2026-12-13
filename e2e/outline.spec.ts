@@ -55,3 +55,40 @@ test('写作台生成按钮：LLM 路由未配置时给出可读提示而非静�
   await ctx.dispose();
   await deleteBook(bookId);
 });
+
+test('卷纲 AI 生成：无骨骼引用时开关隐藏，无 LLM 生成可见错误（#139）', async ({ page }) => {
+  const ctx = await api();
+  const book = await (await ctx.post('/api/books', { data: { title: 'e2e卷方案书', genre: '东方玄幻', tone: '热血爽文', promise: '少年宗门登顶' } })).json();
+
+  try {
+    await page.goto(`/#/books/${book.id}/outline`);
+    await expect(page.getByRole('button', { name: 'AI 生成卷纲' })).toBeVisible();
+    // 书内无 skeleton 素材引用 → 参照开关不显示
+    await expect(page.getByText('参照拆书骨骼')).toHaveCount(0);
+
+    // e2e 环境无 outline 路由 → 弹窗内错误可见
+    await page.getByRole('button', { name: 'AI 生成卷纲' }).click();
+    await expect(page.locator('.modal-panel').getByText(/尚未配置可用的模型路由/)).toBeVisible({ timeout: 8_000 });
+  } finally {
+    await ctx.delete(`/api/books/${book.id}`);
+    await ctx.dispose();
+  }
+});
+
+test('卷纲 AI 生成：书内引用 skeleton 素材时参照开关可见（#139）', async ({ page }) => {
+  const ctx = await api();
+  const book = await (await ctx.post('/api/books', { data: { title: 'e2e骨骼开关书' } })).json();
+  const material = await (await ctx.post('/api/materials', {
+    data: { type: 'skeleton', title: 'e2e骨骼', content: '节奏曲线：三章一爽。', payload: { pacingCurve: '三章一爽', volumeStructure: '起承转合', archetypes: '稳健流' }, tags: [] },
+  })).json();
+  await ctx.post(`/api/books/${book.id}/materials`, { data: { materialId: material.id } });
+
+  try {
+    await page.goto(`/#/books/${book.id}/outline`);
+    await expect(page.getByText('参照拆书骨骼')).toBeVisible();
+  } finally {
+    await ctx.delete(`/api/books/${book.id}`);
+    await ctx.delete(`/api/materials/${material.id}`);
+    await ctx.dispose();
+  }
+});

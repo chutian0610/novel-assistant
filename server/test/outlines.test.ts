@@ -370,3 +370,85 @@ it('展开请求体校验：hint 过长/非字符串返回 400', async () => {
   expect((await env.request.post(url, { hint: 42 })).status).toBe(400);
   expect((await env.request.post(url, { unknown: true })).status).toBe(400);
 });
+
+// ---------- 卷纲 AI 生成（#139） ----------
+
+it('卷方案生成：合法响应 → 3 方案含建议章数；首卷 prompt 无已有卷段落', async () => {
+  const llm = new FakeLLM({
+    respond: {
+      outline: {
+        content: '{"options":[{"title":"第一卷·入门","summary":"主角入门到宗门大比夺魁。","chapterCount":24},{"title":"第一卷·下山","summary":"奉命下山历练，卷末揭出身之谜。","chapterCount":20},{"title":"第一卷·夺嫡","summary":"卷入王朝夺嫡，以战养战。","chapterCount":30}]}',
+        model: 'outline-model',
+      },
+    },
+  });
+  const env = createTestApp(llm);
+  await configureRoute(env.request, 'outline');
+  const book = await seedBook(env.request);
+
+  const res = await env.request.post(`/api/books/${book.id}/outlines/volume-proposals`, { useRefSkeleton: false });
+  expect(res.status).toBe(200);
+  expect(res.body.options).toHaveLength(3);
+  expect(res.body.options[0]).toMatchObject({ index: 1, title: '第一卷·入门', chapterCount: 24 });
+  expect(res.body.model).toBe('outline-model');
+  const prompt = llm.calls[0]!.req.messages[1]!.content;
+  expect(prompt).toContain('这是本书的第一卷'); // 无已有卷
+  expect(prompt).not.toContain('参照书骨骼');
+});
+
+it('卷方案生成：参照骨骼注入 prompt（本书引用的最新 skeleton），false 或无骨骼引用不注入', async () => {
+  const llm = new FakeLLM({
+    respond: {
+      outline: {
+        content: '{"options":[{"title":"甲","summary":"弧线甲。","chapterCount":20},{"title":"乙","summary":"弧线乙。","chapterCount":22},{"title":"丙","summary":"弧线丙。","chapterCount":26}]}',
+        model: 'm',
+      },
+    },
+  });
+  const env = createTestApp(llm);
+  await configureRoute(env.request, 'outline');
+  const book = await seedBook(env.request);
+  const skeleton = await env.request.post('/api/materials', {
+    type: 'skeleton',
+    title: '参考书骨骼',
+    content: '节奏曲线：前三章一爽点；卷末必有大比。结构：起承转合。',
+    payload: { pacingCurve: '三章一爽', volumeStructure: '起承转合', archetypes: '稳健流主角' },
+    tags: [],
+  });
+  await env.request.post(`/api/books/${book.id}/materials`, { materialId: skeleton.body.id });
+
+  const withRef = await env.request.post(`/api/books/${book.id}/outlines/volume-proposals`, { useRefSkeleton: true });
+  expect(withRef.status).toBe(200);
+  expect(llm.calls.at(-1)!.req.messages[1]!.content).toContain('参照书骨骼');
+  expect(llm.calls.at(-1)!.req.messages[1]!.content).toContain('三章一爽');
+
+  const withoutRef = await env.request.post(`/api/books/${book.id}/outlines/volume-proposals`, { useRefSkeleton: false });
+  expect(llm.calls.at(-1)!.req.messages[1]!.content).not.toContain('参照书骨骼');
+
+  // 无骨骼引用的书：开关开也不注入
+  const book2 = await seedBook(env.request, { title: '无骨骼书' });
+  await env.request.post(`/api/books/${book2.id}/outlines/volume-proposals`, { useRefSkeleton: true });
+  expect(llm.calls.at(-1)!.req.messages[1]!.content).not.toContain('参照书骨骼');
+});
+
+it('卷方案生成校验：路由未配置 409；非法 JSON / 有效方案不足 3 → 502', async () => {
+  const llm = new FakeLLM();
+  const env = createTestApp(llm);
+  const book = await seedBook(env.request);
+  expect((await env.request.post(`/api/books/${book.id}/outlines/volume-proposals`, { useRefSkeleton: false })).status).toBe(409);
+
+  await configureRoute(env.request, 'outline');
+  llm.script.respond = { outline: { content: '这不是JSON', model: 'm' } };
+  expect((await env.request.post(`/api/books/${book.id}/outlines/volume-proposals`, { useRefSkeleton: false })).status).toBe(502);
+
+  // 只有 2 个有效方案（第三个缺 chapterCount）→ 不足下限 502
+  llm.script.respond = {
+    outline: {
+      content: '{"options":[{"title":"甲","summary":"甲弧线。","chapterCount":20},{"title":"乙","summary":"乙弧线。","chapterCount":22},{"title":"丙","summary":"丙弧线。"}]}',
+      model: 'm',
+    },
+  };
+  const short = await env.request.post(`/api/books/${book.id}/outlines/volume-proposals`, { useRefSkeleton: false });
+  expect(short.status).toBe(502);
+  expect(short.body.error).toContain('不足 3 个');
+});

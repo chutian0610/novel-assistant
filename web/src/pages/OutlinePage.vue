@@ -3,10 +3,11 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
 import BookNav from '../components/BookNav.vue';
-import type { Book, ChapterOutline, OutlineStatus, OutlineTree, Volume } from '../types';
+import type { Book, BookMaterialListResponse, ChapterOutline, OutlineStatus, OutlineTree, Volume } from '../types';
 import { OUTLINE_STATUS_LABELS } from '../types';
 import OutlineEditor from '../components/OutlineEditor.vue';
 import ExpansionPicker from '../components/ExpansionPicker.vue';
+import VolumeProposalPicker from '../components/VolumeProposalPicker.vue';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import { useConfirm } from '../composables/useModal';
 
@@ -15,6 +16,11 @@ const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = u
 
 const route = useRoute();
 const bookId = computed(() => Number(route.params.id));
+
+// 卷纲 AI 生成（issue #139）：骨骼参照开关仅本书引用含 skeleton 素材时展示
+const proposalVisible = ref(false);
+const useRefSkeleton = ref(false);
+const hasSkeletonMaterial = ref(false);
 
 const book = ref<Book | null>(null);
 const tree = ref<OutlineTree>({ volumes: [] });
@@ -69,6 +75,13 @@ async function load() {
   try {
     book.value = await api.get<Book>(`/api/books/${id}`);
     tree.value = await api.get<OutlineTree>(`/api/books/${id}/outlines`);
+    // 骨骼参照开关探测（#139）：本书引用含 skeleton 素材才展示；失败静默（开关隐藏仅少一个入口）
+    try {
+      const materials = await api.get<BookMaterialListResponse>(`/api/books/${id}/materials`);
+      hasSkeletonMaterial.value = materials.items.some((item) => item.material.type === 'skeleton');
+    } catch {
+      hasSkeletonMaterial.value = false;
+    }
   } catch (cause) {
     loadError.value = errorMessage(cause);
   } finally {
@@ -182,11 +195,17 @@ onMounted(load);
       <section class="panel">
         <div class="panel-head">
           <h2>卷纲（{{ tree.volumes.length }}）</h2>
-          <button class="btn btn-primary" type="button" @click="openVolumeEditor('create')">新增卷纲</button>
+          <div class="outline-actions">
+            <label v-if="hasSkeletonMaterial" class="checkbox-label" title="生成时参照本书引用的书骨骼（节奏方法论，不复用专有名词）">
+              <input v-model="useRefSkeleton" type="checkbox" /> 参照拆书骨骼
+            </label>
+            <button class="btn" type="button" @click="proposalVisible = true">AI 生成卷纲</button>
+            <button class="btn btn-primary" type="button" @click="openVolumeEditor('create')">新增卷纲</button>
+          </div>
         </div>
         <p v-if="actionError" class="error-text">{{ actionError }}</p>
         <div v-if="tree.volumes.length === 0" class="empty muted">
-          还没有卷纲。先建第一卷，再在卷下逐章铺排章纲；章纲可让 AI 给多个展开方案供你挑选。
+          还没有卷纲。点「AI 生成卷纲」让 AI 按书契约提方案，或「新增卷纲」手动创建；卷下章纲可整卷 AI 铺排，也可让 AI 给单个章纲的多个展开方案。
         </div>
       </section>
 
@@ -293,6 +312,13 @@ onMounted(load);
       :chapter="expanding"
       @applied="expanding = null; load()"
       @cancel="expanding = null"
+    />
+    <VolumeProposalPicker
+      v-if="proposalVisible"
+      :book-id="bookId"
+      :use-ref-skeleton="useRefSkeleton"
+      @adopted="proposalVisible = false; load()"
+      @close="proposalVisible = false"
     />
   <ConfirmDialog
     :open="confirmState !== null"

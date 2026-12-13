@@ -1,0 +1,98 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue';
+import { api, errorMessage } from '../api';
+import type { VolumeProposal, VolumeProposalResult } from '../types';
+import { useModal } from '../composables/useModal';
+
+// D8 #74（F32）：Esc 关闭 + 初始焦点 + Tab 圈禁（组件由父级 v-if 控制，挂载即打开）
+const panel = ref<HTMLElement | null>(null);
+const { focusInitial } = useModal(ref(true), panel, () => emit('close'));
+onMounted(focusInitial);
+
+const props = defineProps<{ bookId: number; useRefSkeleton: boolean }>();
+const emit = defineEmits<{ adopted: []; close: [] }>();
+
+const options = ref<VolumeProposal[]>([]);
+const hint = ref('');
+const selected = ref<number | null>(null);
+const loading = ref(true);
+const loadError = ref<string | null>(null);
+const adopting = ref(false);
+
+onMounted(async () => {
+  try {
+    const res = await api.post<VolumeProposalResult>(`/api/books/${props.bookId}/outlines/volume-proposals`, {
+      useRefSkeleton: props.useRefSkeleton,
+      ...(hint.value.trim() !== '' ? { hint: hint.value.trim() } : {}),
+    });
+    options.value = res.options;
+  } catch (cause) {
+    loadError.value = errorMessage(cause);
+  } finally {
+    loading.value = false;
+  }
+});
+
+/** 采纳选定方案：走普通建卷接口（title+summary；建议章数仅展示不落库） */
+async function adopt() {
+  const proposal = options.value.find((option) => option.index === selected.value);
+  if (!proposal) return;
+  adopting.value = true;
+  try {
+    await api.post(`/api/books/${props.bookId}/outlines/volumes`, { title: proposal.title, summary: proposal.summary });
+    emit('adopted');
+  } finally {
+    adopting.value = false;
+  }
+}
+</script>
+
+<template>
+  <div class="modal-overlay" @click.self="emit('close')">
+    <div ref="panel" class="modal-panel">
+      <div class="panel-head">
+        <h3>AI 生成卷纲</h3>
+        <button class="btn btn-ghost" type="button" @click="emit('close')">关闭</button>
+      </div>
+      <p class="muted small">基于书契约{{ props.useRefSkeleton ? '与参照的书骨骼' : '' }}提出 3 个新卷方案；选定后建卷，可再编辑。</p>
+      <label class="editor-label">对卷方向的附加要求（可选）
+        <textarea v-model="hint" class="input" rows="2" placeholder="如：这一卷要引入新的反派势力，卷末留大钩子"></textarea>
+      </label>
+
+      <p v-if="loading" class="muted">生成中……</p>
+      <p v-else-if="loadError" class="error-text">{{ loadError }}</p>
+      <ul v-else class="proposal-list">
+        <li v-for="proposal in options" :key="proposal.index">
+          <label class="checkbox-label">
+            <input v-model="selected" type="radio" :value="proposal.index" :name="`proposal-${proposal.index}`" />
+            <span class="proposal-title">{{ proposal.title }}（建议约 {{ proposal.chapterCount }} 章）</span>
+          </label>
+          <p class="muted small proposal-summary">{{ proposal.summary }}</p>
+        </li>
+      </ul>
+
+      <div class="form-actions">
+        <button class="btn btn-primary" type="button" :disabled="selected === null || adopting" @click="adopt">
+          {{ adopting ? '建卷中……' : '采纳建卷' }}
+        </button>
+        <button class="btn btn-ghost" type="button" @click="emit('close')">取消</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.proposal-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.proposal-title {
+  font-weight: 600;
+}
+.proposal-summary {
+  margin: 2px 0 10px 24px;
+}
+</style>

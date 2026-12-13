@@ -131,6 +131,17 @@ export function touchBook(db: DB, bookId: number): void {
   db.prepare(`UPDATE books SET updated_at = ${NOW} WHERE id = ?`).run(bookId);
 }
 
+/** 本书引用的最新 skeleton 素材引用（含生效视图/覆写），无则 null——卷纲生成等参照场景用（#139） */
+export function getLatestSkeletonReference(db: DB, bookId: number): BookMaterialRecord | null {
+  const row = db
+    .prepare(
+      `SELECT bm.* FROM book_materials bm JOIN materials m ON m.id = bm.material_id
+       WHERE bm.book_id = ? AND m.type = 'skeleton' ORDER BY bm.created_at DESC, m.id DESC LIMIT 1`
+    )
+    .get(bookId) as BookMaterialRow | undefined;
+  return row ? toBookMaterialRecord(db, row) : null;
+}
+
 /** 引用素材进书；已引用（主键冲突）时静默忽略并返回 false，由 API 层映射 409 */
 export function insertBookMaterial(db: DB, bookId: number, materialId: number): boolean {
   const run = db.transaction(() => {
