@@ -538,6 +538,28 @@ it('整卷铺排：骨骼开关注入生效视图（payload 字段进 prompt）'
   expect(llm.calls[0]!.req.messages[1]!.content).toContain('两章一冲突');
 });
 
+it('整卷铺排定位：普通卷走钩子规则；isFinal 走结局收束规则且无钩子规则（#149）', async () => {
+  const llm = new FakeLLM({ respond: { outline: { content: AUTOFILL_JSON, model: 'm' } } });
+  const env = createTestApp(llm);
+  await configureRoute(env.request, 'outline');
+  const book = await seedBook(env.request);
+  const v1 = (await env.request.post(`/api/books/${book.id}/outlines/volumes`, { title: '第一卷', summary: '开局' })).body;
+  const v2 = (await env.request.post(`/api/books/${book.id}/outlines/volumes`, { title: '大结局卷', summary: '收束' })).body;
+
+  // 普通卷：每章末尾有钩子（各用独立空卷——非空卷会被守卫 409 拒绝，LLM 不会被调用）
+  await env.request.post(`/api/books/${book.id}/outlines/volumes/${v1.id}/chapter-proposals`, { useRefSkeleton: false, isFinal: false });
+  const normalPrompt = llm.calls.at(-1)!.req.messages[0]!.content;
+  expect(normalPrompt).toContain('每章末尾有钩子');
+  expect(normalPrompt).not.toContain('不留续读钩子');
+
+  // 结局卷：收束规则 + 卷定位行
+  await env.request.post(`/api/books/${book.id}/outlines/volumes/${v2.id}/chapter-proposals`, { useRefSkeleton: false, isFinal: true });
+  const finalPrompt = llm.calls.at(-1)!.req.messages[0]!.content;
+  expect(finalPrompt).toContain('末章收束全卷、不留续读钩子');
+  expect(finalPrompt).not.toContain('每章末尾有钩子');
+  expect(llm.calls.at(-1)!.req.messages[1]!.content).toContain('这是全书大结局卷');
+});
+
 // ---------- 卷定位信号（#147：首卷开局责任 / 大结局卷收束主线） ----------
 
 it('卷定位：首卷注入开局责任行；非首卷 isFinal 注入大结局行；中段卷无定位行；首卷+isFinal 首卷优先', async () => {

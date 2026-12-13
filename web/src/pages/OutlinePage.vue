@@ -23,6 +23,8 @@ type TreeVolume = OutlineTree['volumes'][number];
 const proposalVisible = ref(false);
 // 整卷铺排忙状态（issue #141）：同一时刻只铺一卷
 const autofillingVolumeId = ref<number | null>(null);
+// 大结局卷标记（issue #149）：铺排一次性语义，成功后自动复位
+const isFinalVolume = ref(false);
 // 批量批准忙状态：同一卷防重复点击
 const approvingVolumeId = ref<number | null>(null);
 const useRefSkeleton = ref(false);
@@ -149,7 +151,10 @@ async function autofillChapters(volume: TreeVolume) {
   try {
     await api.post(`/api/books/${bookId.value}/outlines/volumes/${volume.id}/chapter-proposals`, {
       useRefSkeleton: useRefSkeleton.value,
+      isFinal: isFinalVolume.value,
     });
+    // 一次性语义：结局卷铺排完成后复位，避免误标后续中段卷
+    isFinalVolume.value = false;
     await load();
   } catch (cause) {
     actionError.value = errorMessage(cause);
@@ -248,6 +253,9 @@ onMounted(load);
           <div class="outline-actions">
             <label v-if="hasSkeletonMaterial" class="checkbox-label" title="生成卷纲/铺排章纲时参照本书引用的书骨骼（节奏方法论，不复用专有名词）">
               <input v-model="useRefSkeleton" type="checkbox" /> 参照拆书骨骼
+            </label>
+            <label class="checkbox-label" title="铺排的这卷是全书大结局：收束主线回收伏笔，末章不留续读钩子；铺排成功后自动复位">
+              <input v-model="isFinalVolume" type="checkbox" /> 本卷是大结局
             </label>
             <button class="btn" type="button" @click="proposalVisible = true">AI 生成卷纲</button>
             <button class="btn btn-primary" type="button" @click="openVolumeEditor('create')">新增卷纲</button>

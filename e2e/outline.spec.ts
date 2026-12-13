@@ -96,6 +96,37 @@ test('卷纲 AI 生成：书内引用 skeleton 素材时参照开关可见（#13
   }
 });
 
+test('章纲整卷铺排：大结局开关进请求体，铺排成功后自动复位（#149）', async ({ page }) => {
+  const ctx = await api();
+  const book = await (await ctx.post('/api/books', { data: { title: 'e2e铺排结局书' } })).json();
+  const v1 = await (await ctx.post(`/api/books/${book.id}/outlines/volumes`, { data: { title: '第一卷', summary: '开局' } })).json();
+  const requestBodies: string[] = [];
+  await page.route('**/chapter-proposals', async (route) => {
+    requestBodies.push(route.request().postData() ?? '');
+    await route.fulfill({
+      status: 201,
+      contentType: 'application/json',
+      body: JSON.stringify({ created: [], count: 0, model: 'mock' }),
+    });
+  });
+
+  try {
+    await page.goto(`/#/books/${book.id}/outline`);
+    const panel1 = page.locator('.panel', { hasText: '第一卷' });
+    await expect(panel1.getByRole('button', { name: 'AI 铺排章纲' })).toBeEnabled();
+
+    // 勾选大结局 → 铺排 → 请求体 isFinal:true；成功后开关自动复位
+    await page.getByText('本卷是大结局').check();
+    await panel1.getByRole('button', { name: 'AI 铺排章纲' }).click();
+    await expect(requestBodies.length).toBe(1);
+    expect(JSON.parse(requestBodies[0]).isFinal).toBe(true);
+    await expect(page.getByText('本卷是大结局')).not.toBeChecked({ timeout: 8_000 });
+  } finally {
+    await ctx.delete(`/api/books/${book.id}`);
+    await ctx.dispose();
+  }
+});
+
 test('章纲整卷铺排：空卷可点、非空卷禁用、无 LLM 错误可见（#141）', async ({ page }) => {
   const ctx = await api();
   const book = await (await ctx.post('/api/books', { data: { title: 'e2e铺排书' } })).json();
