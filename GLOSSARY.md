@@ -27,3 +27,19 @@ _Avoid_: mock 库、内存库
 **e2e 库**：
 Playwright 冒烟（`npm run test:e2e`）使用的持久 SQLite 库（`data/e2e.sqlite`）——每轮清空重建，用例经 API 自建数据、互不依赖。
 _Avoid_: 冒烟库、UI 库
+
+**书契约**：
+一本书的四字段描述（title/genre/tone/promise，books 表）——生成管线与章纲展开的「这本书是什么」锚点。
+_Avoid_: 书信息、书籍设定
+
+**卷纲**：
+挂卷的叙事弧线（title+summary，outlines 卷级），章纲挂其下。
+_Avoid_: 卷大纲
+
+**章纲**：
+单章的一句话纲（title+summary，章级），状态机 draft→approved→locked；locked 后生成管线锁定输入。
+_Avoid_: 章节大纲
+
+**书级素材引用**：
+素材库（全局 materials）与书的多对多引用（book_materials）——装填检索的书内素材范围由此圈定；引用挑选与拆书入库是两回事。
+_Avoid_: 素材绑定、素材导入
