@@ -444,25 +444,35 @@ async function runGate(
   const max = Math.round(target * LENGTH_BAND_MAX);
   if (draft.length < min || draft.length > max) {
     if (run.lengthFixRounds < MAX_LENGTH_FIX_ROUNDS) {
-      await executeLengthFixRound(db, llm, bookId, idx, run, { target, min, max });
+      try {
+        await executeLengthFixRound(db, llm, bookId, idx, run, { target, min, max });
+      } catch (cause) {
+        // 压缩失败落盘 failed（与 executeVerify 同口径），不留 running 断点
+        failRun(db, bookId, idx, run.attempts + 1, 'fix', cause);
+      }
       return 'loop';
     }
-    const pendingLength = listSuspensions(db, bookId, { idx }).some(
-      (item) => item.source === 'detection' && item.detail.lengthCheck === true && item.status === 'pending'
+    const lengthItems = listSuspensions(db, bookId, { idx }).filter((item) => item.detail.lengthCheck === true);
+    const pendingLength = lengthItems.some((item) => item.status === 'pending');
+    // 作者人工裁决（ignore/fact）= 接受当前篇幅：放行 commit（与检测闸门「全部裁决→放行」同语义）；
+    // rewrite 是「尝试修复」而非接受——产物仍超带时必须重建挂起（否则 run 挂死且队列空）
+    const acceptedLength = lengthItems.some(
+      (item) => item.status === 'resolved' && (item.resolution === 'ignore' || item.resolution === 'fact')
     );
-    // 人工裁决过（ignore/fact）= 作者接受当前篇幅，不重建（与语义项 decidedQuotes 同语义）
-    const decidedLength = listSuspensions(db, bookId, { idx }).some(
-      (item) => item.detail.lengthCheck === true && item.status === 'resolved' && item.resolution !== 'auto'
-    );
-    if (!pendingLength && !decidedLength) {
-      createSuspension(db, bookId, idx, {
-        source: 'detection',
-        title: '篇幅超出目标区间',
-        reason: `当前 ${draft.length} 字，目标约 ${target} 字（容忍 ${min}~${max} 字）；本章剧情量可能超出单章容量，建议考虑调整章纲颗粒度`,
-        detail: { lengthCheck: true, fullText: true, current: draft.length, target, min, max },
-        round: run.fixRounds,
-      });
+    if (pendingLength) {
+      advanceRun(db, bookId, idx, { stage: 'fix', status: 'suspended', attempts: run.attempts, error: null });
+      return 'suspended';
     }
+    if (acceptedLength) {
+      return 'commit';
+    }
+    createSuspension(db, bookId, idx, {
+      source: 'detection',
+      title: '篇幅超出目标区间',
+      reason: `当前 ${draft.length} 字，目标约 ${target} 字（容忍 ${min}~${max} 字）；本章剧情量可能超出单章容量，建议考虑调整章纲颗粒度`,
+      detail: { lengthCheck: true, fullText: true, current: draft.length, target, min, max },
+      round: run.fixRounds,
+    });
     advanceRun(db, bookId, idx, { stage: 'fix', status: 'suspended', attempts: run.attempts, error: null });
     return 'suspended';
   }

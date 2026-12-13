@@ -97,6 +97,7 @@ export async function runChapterPipeline(db: DB, llm: LLMProvider, bookId: numbe
       draftContent: null,
       fixRounds: 0,
       semanticFixRounds: 0,
+      lengthFixRounds: 0,
       detectionReport: null,
       semanticReport: null,
     });

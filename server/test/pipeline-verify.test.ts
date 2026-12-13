@@ -22,7 +22,6 @@ import {
   seedRelation,
   seedTimelineEvent,
   seedVolume,
-  setConfig,
 } from './helpers';
 import { buildSemanticMessages } from '../src/pipeline/verify';
 
@@ -771,4 +770,66 @@ it('auto 预设下篇幅挂起仍停人：不进检测自动放行名单（#169 
   const items = await pendingSuspensions(env, bookId);
   expect(items).toHaveLength(1);
   expect(items[0].detail).toMatchObject({ lengthCheck: true }); // 未被 auto-ignore
+});
+
+it('篇幅挂起 ignore 放行：作者接受当前篇幅 → run commit 不死锁（#169 review P0-1）', async () => {
+  const llm = new FakeLLM({
+    respond: { verify: semanticResult([]) },
+    respondSequence: {
+      draft: [draftResult(OVERLONG_TEXT), draftResult(OVERLONG_TEXT)],
+      verify: [semanticResult([]), semanticResult([])],
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+  await generate(env, bookId);
+  const [item] = await pendingSuspensions(env, bookId);
+  expect(item.detail).toMatchObject({ lengthCheck: true });
+
+  // 作者「忽略放行」= 接受当前篇幅：run 必须 commit（pending=0 时不得再挂起）
+  const resolve = await env.request.post(`/api/books/${bookId}/chapters/1/suspensions/${item.id}/resolve`, {
+    resolution: 'ignore',
+  });
+  expect(resolve.status).toBe(200);
+  expect(resolve.body.run).toMatchObject({ status: 'done' });
+  expect(resolve.body.chapter.content).toBe(OVERLONG_TEXT); // 正文原样提交
+  expect(await pendingSuspensions(env, bookId)).toHaveLength(0);
+});
+
+it('篇幅项一键重写后仍超带：重建挂起而非死锁（#169 review P1-2）', async () => {
+  const llm = new FakeLLM({
+    respond: { verify: semanticResult([]), draft: draftResult(OVERLONG_TEXT) },
+    respondSequence: {
+      draft: [draftResult(OVERLONG_TEXT), draftResult(OVERLONG_TEXT)],
+      verify: [semanticResult([]), semanticResult([])],
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+  await generate(env, bookId);
+  const [item] = await pendingSuspensions(env, bookId);
+
+  // 一键重写（产物仍超带）：rewrite 不抑制重建——新篇幅挂起必须出现，run 不得挂死
+  const rewrite = await env.request.post(`/api/books/${bookId}/chapters/1/suspensions/${item.id}/rewrite`, {});
+  expect(rewrite.status).toBe(200);
+  expect(rewrite.body.run).toMatchObject({ status: 'suspended', lengthFixRounds: 1 });
+  const items = await pendingSuspensions(env, bookId);
+  expect(items).toHaveLength(1);
+  expect(items[0].detail).toMatchObject({ lengthCheck: true, current: OVERLONG_TEXT.length });
+});
+
+it('重新生成重置 lengthFixRounds：每次生成都保有压缩轮机会（#169 review P1-3）', async () => {
+  const llm = new FakeLLM({
+    respond: { verify: semanticResult([]), draft: draftResult(PASS_TEXT) },
+    respondSequence: {
+      // 第一次生成：压缩轮产物落带；重新生成：超长草稿再次触发压缩轮
+      draft: [draftResult(OVERLONG_TEXT), draftResult(PASS_TEXT), draftResult(OVERLONG_TEXT), draftResult(PASS_TEXT)],
+      verify: [semanticResult([]), semanticResult([]), semanticResult([]), semanticResult([])],
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+  const first = await generate(env, bookId);
+  expect(first.body.run).toMatchObject({ status: 'done', lengthFixRounds: 1 });
+
+  const second = await generate(env, bookId); // done 章 重新生成 = 全新 run
+  expect(second.body.run).toMatchObject({ status: 'done', lengthFixRounds: 1 }); // 轮次已归零并再次用满
+  expect(second.body.chapter.content).toBe(PASS_TEXT);
 });

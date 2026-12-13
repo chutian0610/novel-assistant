@@ -762,6 +762,13 @@ export interface SuspensionDetail {
   factHint?: string;
   /** 语义项：核查置信度（#162；low 不建项，此处恒 high/medium；旧挂起项无此字段） */
   confidence?: 'high' | 'medium' | 'low';
+  /** 篇幅挂起标记（#169）：true = 篇幅超目标章长（不进 auto-ignore 名单，fullText 整章重写） */
+  lengthCheck?: boolean;
+  /** 篇幅挂起：当前字数 / 目标章长 / 容忍带上下限 */
+  current?: number;
+  target?: number;
+  min?: number;
+  max?: number;
 }
 
 // ---- 修正事实预览闭环（#165，与 server/src/facts/fact-resolution.ts 为镜像副本） ----

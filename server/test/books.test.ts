@@ -174,7 +174,7 @@ it('契约起草校验：idea 缺失/超长 → 400；路由未配置 → 409；
   expect(missing.status).toBe(502);
   expect(missing.body.error).toContain('缺少');
 
-  // 目标章长：越界值 clamp 到 500-20000；缺失 → null（落库回退默认 3000）
+  // 目标章长：越界值 clamp 到 300-20000；缺失 → null（落库回退默认 3000）
   const llm3 = new FakeLLM({
     respond: { outline: { content: '{"genre":"a","tone":"b","promise":"c","targetChapterLength":99999}', model: 'm' } },
   });
