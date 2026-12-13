@@ -102,15 +102,20 @@ function foreshadowQuery(): string {
   return raw === '' ? '' : `?currentChapter=${encodeURIComponent(raw)}`;
 }
 
-// 当前章变化即时重装伏笔预警
+// 当前章变化重装伏笔预警（F16：300ms 防抖，输「12」不再触发两次请求）
+let foreshadowTimer: number | null = null;
 watch(currentChapterInput, async () => {
-  if (loading.value || loadError.value) return;
-  try {
-    const res = await api.get<FactListResponse<ForeshadowView>>(`/api/books/${bookId.value}/facts/foreshadows${foreshadowQuery()}`);
-    foreshadows.value = res.items;
-  } catch (cause) {
-    actionError.value = errorMessage(cause);
-  }
+  if (foreshadowTimer !== null) clearTimeout(foreshadowTimer);
+  foreshadowTimer = window.setTimeout(async () => {
+    foreshadowTimer = null;
+    if (loading.value || loadError.value) return;
+    try {
+      const res = await api.get<FactListResponse<ForeshadowView>>(`/api/books/${bookId.value}/facts/foreshadows${foreshadowQuery()}`);
+        foreshadows.value = res.items;
+    } catch (cause) {
+      actionError.value = errorMessage(cause);
+    }
+  });
 });
 
 function openEditor(kind: FactKind, mode: 'create' | 'edit', record?: Record<string, unknown>) {
@@ -184,13 +189,21 @@ onMounted(load);
 
     <BookNav :book-id="bookId" />
 
+    <!-- F30（D9 #75）：四大节锚点 tab + 计数 -->
+    <nav class="facts-anchor">
+      <a href="#facts-characters">角色运行时（{{ characters.length }}）</a>
+      <a href="#facts-relations">人物关系图（{{ relations.length }}）</a>
+      <a href="#facts-timeline">时间轴（{{ timeline.length }}）</a>
+      <a href="#facts-foreshadows">伏笔账本（{{ foreshadows.length }}）</a>
+    </nav>
+
     <div v-if="loading" class="panel muted">加载中……</div>
     <div v-else-if="loadError" class="panel error-text">{{ loadError }}</div>
     <template v-else>
       <p v-if="actionError" class="panel error-text">{{ actionError }}</p>
 
       <!-- 人物关系图 -->
-      <section class="panel">
+      <section id="facts-relations" class="panel">
         <div class="panel-head">
           <h2>人物关系图（{{ relations.length }}）</h2>
           <button class="btn btn-primary" type="button" @click="openEditor('relation', 'create')">新增关系</button>
@@ -215,7 +228,7 @@ onMounted(load);
       </section>
 
       <!-- 伏笔账本 -->
-      <section class="panel">
+      <section id="facts-foreshadows" class="panel">
         <div class="panel-head">
           <div>
             <h2>伏笔账本（{{ foreshadows.length }}）</h2>
@@ -274,7 +287,7 @@ onMounted(load);
       </section>
 
       <!-- 角色运行时 -->
-      <section class="panel">
+      <section id="facts-characters" class="panel">
         <div class="panel-head">
           <h2>角色运行时（{{ characters.length }}）</h2>
           <button class="btn btn-primary" type="button" @click="openEditor('character', 'create')">登记状态</button>
@@ -298,7 +311,7 @@ onMounted(load);
       </section>
 
       <!-- 时间轴 -->
-      <section class="panel">
+      <section id="facts-timeline" class="panel">
         <div class="panel-head">
           <h2>时间轴（{{ timeline.length }}）</h2>
           <button class="btn btn-primary" type="button" @click="openEditor('timeline', 'create')">登记事件</button>

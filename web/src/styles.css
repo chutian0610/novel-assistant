@@ -1509,3 +1509,57 @@ details.maintenance summary {
   gap: 10px;
   padding-top: 8px;
 }
+
+/* D9 #75 杂项样式 */
+.facts-anchor {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+.facts-anchor a {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  font-size: 13px;
+  color: var(--text);
+}
+.row-menu {
+  position: relative;
+}
+.row-menu summary {
+  list-style: none;
+  padding: 4px 10px;
+}
+.row-menu-body {
+  position: absolute;
+  right: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(15, 22, 30, 0.18);
+  min-width: 120px;
+}
+.route-dirty {
+  color: var(--warn-text);
+  background: var(--warn-bg);
+}
+.relation-focus {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+details.config-tuning {
+  margin-top: 10px;
+}
+details.config-tuning summary {
+  cursor: pointer;
+  user-select: none;
+  width: fit-content;
+}

@@ -106,6 +106,29 @@ function providersFor(task: TaskType): Provider[] {
   return props.providers.filter((p) => (p.kind === 'embedding') === needEmbedding);
 }
 
+/** F24：行草稿与服务端快照比对（整块保存按钮的 dirty 圆点用） */
+function isDirty(task: TaskType): boolean {
+  const snapshot = serverSnapshot.get(task);
+  const draft = rows[task]?.draft;
+  if (!snapshot || !draft) return false;
+  return (
+    draft.providerId !== snapshot.providerId ||
+    draft.model !== snapshot.model ||
+    draft.effort !== snapshot.effort ||
+    draft.enabled !== snapshot.enabled
+  );
+}
+
+/** 整块保存：全部 dirty 行顺序保存（F24，替代逐行保存） */
+async function saveAll(): Promise<void> {
+  for (const task of TASK_TYPES) {
+    if (isDirty(task)) await save(task);
+  }
+}
+
+const anyDirty = () => TASK_TYPES.some((task) => isDirty(task));
+const anySaving = () => TASK_TYPES.some((task) => rows[task]?.saving);
+
 /** 存量错配提示：当前指派的供应商类型与任务不符时给出可读警告（保存会被服务端拦截） */
 function kindMismatch(task: TaskType): string | null {
   const pid = rows[task]?.draft.providerId;
@@ -130,7 +153,10 @@ function resultText(task: TaskType): string {
     <div class="panel-head">
       <div>
         <h2>任务路由</h2>
-        <p class="muted">为每类生成任务指定供应商；可覆写模型（留空用供应商默认）与思考力度（未配置时结构化任务默认低、创意任务走网关默认）。修改后点「保存」，可用「测试连通」验证网关是否支持。</p>
+        <p class="muted">为每类生成任务指定供应商；可覆写模型（留空用供应商默认）与思考力度（未配置时结构化任务默认低、创意任务走网关默认）。修改后点「保存全部」，可用「测试连通」验证网关是否支持。</p>
+      <button class="btn btn-primary" type="button" :disabled="!anyDirty() || anySaving()" @click="saveAll">
+        {{ anySaving() ? '保存中……' : '保存全部' }}
+      </button>
       </div>
     </div>
 
@@ -170,9 +196,7 @@ function resultText(task: TaskType): string {
         </div>
 
         <div class="route-actions">
-          <button class="btn btn-ghost" type="button" :disabled="rows[task].saving" @click="save(task)">
-            {{ rows[task].saving ? '保存中……' : '保存' }}
-          </button>
+          <span v-if="isDirty(task)" class="chip chip-static route-dirty" title="有未保存修改">未保存</span>
           <button
             class="btn"
             type="button"

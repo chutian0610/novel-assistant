@@ -7,6 +7,7 @@ import { useBatchRun } from '../composables/useBatchRun';
 import { useDirtyGuard } from '../composables/useDirtyGuard';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import { useConfirm } from '../composables/useModal';
+import { formatTime } from '../utils/format';
 
 // D8 #74（F19）：原生 confirm/alert 换异步确认对话框
 const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = useConfirm();
@@ -120,10 +121,6 @@ const editorDirty = computed(() => detail.value !== null && editorContent.value 
 
 // D2 丢稿守卫（#68）：切章/echo 点击/路由离开三入口共用，dirty 时弹确认
 const { visible: dirtyModalVisible, confirmLeave, settle: settleDirtyGuard } = useDirtyGuard(() => editorDirty.value);
-
-function formatTime(raw: string): string {
-  return raw.replace('T', ' ').slice(0, 16);
-}
 
 async function refreshList() {
   chapters.value = (await api.get<ChapterListResponse>(`/api/books/${bookId.value}/chapters`)).items;
@@ -262,6 +259,17 @@ async function load() {
     }
     if (newChapterIdx.value === null && generatableChapters.value.length > 0) {
       newChapterIdx.value = generatableChapters.value[0]!.value;
+    }
+    // F41（D9 #75）：挂起命中句跳转——在编辑器里定位并选中该句
+    const hit = typeof route.query.hit === 'string' ? route.query.hit : '';
+    if (hit !== '' && detail.value !== null && editorEl.value !== null) {
+      const start = editorContent.value.indexOf(hit);
+      if (start >= 0) {
+        editorEl.value.focus();
+        editorEl.value.setSelectionRange(start, start + hit.length);
+        const ratio = start / Math.max(editorContent.value.length, 1);
+        editorEl.value.scrollTop = Math.max(ratio * editorEl.value.scrollHeight - editorEl.value.clientHeight / 2, 0);
+      }
     }
   } catch (cause) {
     loadError.value = errorMessage(cause);

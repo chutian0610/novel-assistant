@@ -89,6 +89,10 @@ onMounted(async () => {
           <span>前文摘要条数（0=关闭）</span>
           <input v-model.number="form.recentSummariesLimit" class="input" type="number" min="0" max="10" step="1" />
         </label>
+      </div>
+      <details class="config-tuning">
+        <summary class="muted small">检测调优（雷达预警 / 跨章查重，默认即可）</summary>
+        <div class="form-grid">
         <label>
           <span>压抑预警窗口（章）</span>
           <input v-model.number="form.radarDepressionWindow" class="input" type="number" min="1" max="20" step="1" />
@@ -105,7 +109,8 @@ onMounted(async () => {
           <span>自相似 top-K（对）</span>
           <input v-model.number="form.similarityTopK" class="input" type="number" min="1" max="100" step="1" />
         </label>
-      </div>
+        </div>
+      </details>
       <p class="muted small">{{ MODE_HINTS[form.mode] }}连跑上限可配 1~20 章，默认 5。生成时自动携带近 N 章滚动摘要（默认 3，0 关闭）；连续 N 章无爽点触发预警（默认 3，需配置爽点评测路由）。</p>
       <p v-if="saveError" class="error-text">{{ saveError }}</p>
       <div class="form-actions">

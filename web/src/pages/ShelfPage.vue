@@ -6,6 +6,7 @@ import type { Book, BookListResponse } from '../types';
 import BookEditor from '../components/BookEditor.vue';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import { useConfirm } from '../composables/useModal';
+import { formatTime } from '../utils/format';
 
 // D8 #74（F19）：原生 confirm/alert 换异步确认对话框
 const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = useConfirm();
@@ -120,7 +121,7 @@ onMounted(load);
           <p v-if="book.promise" class="book-promise muted">{{ book.promise }}</p>
           <div class="material-foot">
             <span class="muted small">{{ book.materialCount }} 条书内素材</span>
-            <span class="muted small foot-time">更新于 {{ book.updatedAt.slice(0, 16).replace('T', ' ') }}</span>
+            <span class="muted small foot-time">更新于 {{ formatTime(book.updatedAt) }}</span>
           </div>
         </article>
       </div>

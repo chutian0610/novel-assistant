@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import type { CharacterRelation } from '../types';
 
 /**
@@ -48,8 +48,18 @@ const nodes = computed<GraphNode[]>(() => {
 
 const nodeByName = computed(() => new Map(nodes.value.map((node) => [node.name, node])));
 
+// F11（D9 #75）：边标签中点直排无碰撞避让，>15 条互覆不可读——退化为选中角色的关联边
+const EDGE_FOCUS_THRESHOLD = 15;
+const focusName = ref<string>('');
+const focused = computed(() => props.relations.length > EDGE_FOCUS_THRESHOLD);
+
+const visibleEdges = computed(() => {
+  if (!focused.value || focusName.value === '') return props.relations;
+  return props.relations.filter((edge) => edge.fromName === focusName.value || edge.toName === focusName.value);
+});
+
 const edges = computed<GraphEdge[]>(() =>
-  props.relations.map((edge) => {
+  visibleEdges.value.map((edge) => {
     const from = nodeByName.value.get(edge.fromName)!;
     const to = nodeByName.value.get(edge.toName)!;
     const selfLoop = edge.fromName === edge.toName;
@@ -68,6 +78,13 @@ const edges = computed<GraphEdge[]>(() =>
 </script>
 
 <template>
+  <div v-if="focused" class="relation-focus">
+    <select class="input select-input" v-model="focusName">
+      <option value="">选择角色看其关联（边过多已隐藏全图）</option>
+      <option v-for="node in nodes" :key="node.name" :value="node.name">{{ node.name }}</option>
+    </select>
+    <span class="muted small">共 {{ props.relations.length }} 条关系，全图标签互相覆盖不可读</span>
+  </div>
   <svg class="relation-graph" :viewBox="`0 0 ${WIDTH} ${HEIGHT}`" role="img" aria-label="人物关系图">
     <defs>
       <marker id="relation-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">

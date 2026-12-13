@@ -4,6 +4,7 @@ import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
 import BookNav from '../components/BookNav.vue';
 import type { Book, ChapterMetrics, ChapterMetricsResponse, MetricKey, PipelineSettings, RadarResponse, SimilarityReport, ThrillType } from '../types';
+import { formatTime } from '../utils/format';
 import {
   ADJUSTED_SCORE_WARN_THRESHOLD,
   HOOK_RATING_LABELS,
@@ -55,10 +56,6 @@ function hookLabel(rating: string): string {
 
 function thrillLabel(type: string): string {
   return THRILL_TYPE_LABELS[type as ThrillType] ?? type;
-}
-
-function formatTime(raw: string): string {
-  return raw.replace('T', ' ').slice(0, 16);
 }
 
 function percent(score: number): string {
@@ -235,7 +232,7 @@ onMounted(load);
                 <tr v-for="chapter in radar.items" :key="chapter.idx">
                   <td>第{{ chapter.idx }}章</td>
                   <td>
-                    <template v-if="chapter.thrills.length === 0" class="muted">无爽点标注</template>
+                    <span v-if="chapter.thrills.length === 0" class="muted">无爽点标注</span>
                     <ul v-else class="radar-marks">
                       <li v-for="thrill in chapter.thrills" :key="thrill.id">
                         <span class="chip chip-static">{{ thrillLabel(thrill.type) }}</span>
