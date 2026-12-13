@@ -45,15 +45,17 @@ function formatChars(chars: number): string {
   return `${Math.max(1, Math.round(chars / 1000))} 千`;
 }
 
-/** 加载参考书 + 全部状态的抽取队列（pending 与已处理分开存放） */
+/** 加载参考书 + 全部状态的抽取队列（pending 与已处理分开存放）。
+ * 四请求全并行、全成功才落状态：任一失败页面保持旧值，轮询计数比对仍判「有变化」下个 tick 自动重试 */
 async function loadQueue() {
   const id = referenceId.value;
-  reference.value = await api.get<ReferenceDetail>(`/api/references/${id}`);
-  const [pending, accepted, rejected] = await Promise.all([
+  const [referenceRes, pending, accepted, rejected] = await Promise.all([
+    api.get<ReferenceDetail>(`/api/references/${id}`),
     api.get<ExtractionListResponse>(`/api/references/${id}/extractions?status=pending`),
     api.get<ExtractionListResponse>(`/api/references/${id}/extractions?status=accepted`),
     api.get<ExtractionListResponse>(`/api/references/${id}/extractions?status=rejected`),
   ]);
+  reference.value = referenceRes;
   pendingItems.value = pending.items;
   archivedItems.value = [...accepted.items, ...rejected.items];
 }
@@ -131,7 +133,8 @@ function stopPolling() {
   }
 }
 
-/** 拆书未完（extractedCount < chapterCount）才轮询；拆完即终态（章节不可追加），收尾停轮避免空转 */
+/** 拆书未完（extractedCount < chapterCount）才轮询；拆完即终态（章节不可追加），收尾停轮避免空转。
+ * 失败章暂停也维持轮询：那是待重试态而非完成，任一标签重试时本页仍能自动跟上 */
 function syncPolling() {
   const extractingOngoing = reference.value !== null && reference.value.extractedCount < reference.value.chapterCount;
   if (extractingOngoing && pollTimer === null) {

@@ -1,7 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { test, expect } from '@playwright/test';
-import { api, E2E_DB_PATH } from './helpers';
-import { openDatabase } from '../server/src/db/open';
+import { api, markAllChaptersDone, seedExtractedChapter } from './helpers';
 
 /** 拆书上传：txt 预览分章 → 规则切换预览失效 → 全文兜底提示 → 确认上传（#116） */
 test('txt 上传：预览分章 → 确认上传 → 列表可见', async ({ page }) => {
@@ -73,29 +72,15 @@ test('拆书详情页：他处变更自动刷新，抽完停轮（#118）', asyn
     await page.goto(`/#/references/${book.id}`);
     await expect(page.getByText('已抽取 0 章')).toBeVisible();
 
-    // 模拟另一标签拆完「序章」落库：章节标 done + 一条 pending 队列条目（列名对照 docs/db-schema.md）
-    let db = openDatabase(E2E_DB_PATH);
-    try {
-      const chapter = db.prepare("SELECT id FROM reference_chapters WHERE reference_id = ? AND idx = 1").get(book.id) as { id: number };
-      db.prepare("UPDATE reference_chapters SET extract_status = 'done' WHERE id = ?").run(chapter.id);
-      db.prepare(
-        "INSERT INTO extraction_items (reference_id, chapter_id, type, title, content) VALUES (?, ?, 'setting', 'e2e轮询条目', '测试内容')"
-      ).run(book.id, chapter.id);
-    } finally {
-      db.close();
-    }
+    // 模拟另一标签拆完「序章」落库：章节标 done + 一条 pending 队列条目
+    seedExtractedChapter(book.id, 1, 'e2e轮询条目');
 
     // 轮询自动对齐：进度 + 确认队列都更新（3s 间隔 + 余量）
     await expect(page.getByText('已抽取 1 章')).toBeVisible({ timeout: 8_000 });
     await expect(page.getByRole('heading', { name: '确认队列（1）' })).toBeVisible();
 
     // 拆完最后一章 → 页面对齐到 2/2，轮询收尾停止
-    db = openDatabase(E2E_DB_PATH);
-    try {
-      db.prepare("UPDATE reference_chapters SET extract_status = 'done' WHERE reference_id = ?").run(book.id);
-    } finally {
-      db.close();
-    }
+    markAllChaptersDone(book.id);
     await expect(page.getByText('已抽取 2 章')).toBeVisible({ timeout: 8_000 });
 
     let pollRequests = 0;
