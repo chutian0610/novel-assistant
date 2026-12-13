@@ -758,6 +758,24 @@ export interface SuspensionDetail {
   confidence?: 'high' | 'medium' | 'low';
 }
 
+// ---- 修正事实预览闭环（#165，与 server/src/facts/fact-resolution.ts 为镜像副本） ----
+
+export interface FactResolutionPreviewEntry {
+  table: 'state' | 'relation' | 'timeline' | 'foreshadow';
+  id: number;
+  title: string;
+  before: string;
+  beforeEvidence: string;
+  after: string;
+  afterEvidence: string;
+}
+
+export interface FactResolutionPreview {
+  entries: FactResolutionPreviewEntry[];
+  /** 提案说明（LLM 对修正思路的一句话解释，可为空串） */
+  rationale: string;
+}
+
 export interface Suspension {
   id: number;
   bookId: number;

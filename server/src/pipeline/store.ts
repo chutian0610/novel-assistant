@@ -66,8 +66,10 @@ export interface PipelineRunRecord {
   preparedView: InjectionView | null;
   /** draft/fix 产物：当前正文草稿（commit 复用） */
   draftContent: string | null;
-  /** 已执行的定向重写轮数 */
+  /** 已执行的定向重写轮数（检测闸门） */
   fixRounds: number;
+  /** 已执行的语义自动修复轮数（#165，语义闸门独立计数） */
+  semanticFixRounds: number;
   /** verify 产物：8 维检测报告（双报告之一；fix 每轮重写后清空待复检） */
   detectionReport: DetectionReport | null;
   /** verify 产物：LLM 语义核查报告（双报告之二） */
@@ -113,6 +115,7 @@ interface RunRow {
   prepared_view: string | null;
   draft_content: string | null;
   fix_rounds: number;
+  semantic_fix_rounds: number;
   detection_report: string | null;
   semantic_report: string | null;
   extract_error: string | null;
@@ -156,6 +159,7 @@ function toRunRecord(row: RunRow): PipelineRunRecord {
     preparedView: parsePreparedView(row.prepared_view),
     draftContent: row.draft_content,
     fixRounds: row.fix_rounds,
+    semanticFixRounds: row.semantic_fix_rounds,
     detectionReport: parseJson(row.detection_report) as DetectionReport | null,
     semanticReport: parseJson(row.semantic_report) as SemanticReport | null,
     extractError: row.extract_error,
@@ -202,8 +206,10 @@ export interface RunStagePatch {
   preparedView?: InjectionView | null;
   /** 传入则覆写 draft/fix 产物 */
   draftContent?: string | null;
-  /** 传入则覆写 fix 轮数 */
+  /** 传入则覆写 fix 轮数（检测闸门） */
   fixRounds?: number;
+  /** 传入则覆写语义自动修复轮数（#165） */
+  semanticFixRounds?: number;
   /** 传入则覆写检测报告（null = 清空待复检） */
   detectionReport?: DetectionReport | null;
   /** 传入则覆写语义核查报告（null = 清空待复检） */
@@ -225,6 +231,7 @@ export function advanceRun(db: DB, bookId: number, idx: number, patch: RunStageP
     patch.preparedView !== undefined ? 'prepared_view = ?' : null,
     patch.draftContent !== undefined ? 'draft_content = ?' : null,
     patch.fixRounds !== undefined ? 'fix_rounds = ?' : null,
+    patch.semanticFixRounds !== undefined ? 'semantic_fix_rounds = ?' : null,
     patch.detectionReport !== undefined ? 'detection_report = ?' : null,
     patch.semanticReport !== undefined ? 'semantic_report = ?' : null,
     patch.extractError !== undefined ? 'extract_error = ?' : null,
@@ -245,6 +252,9 @@ export function advanceRun(db: DB, bookId: number, idx: number, patch: RunStageP
   }
   if (patch.fixRounds !== undefined) {
     values.push(patch.fixRounds);
+  }
+  if (patch.semanticFixRounds !== undefined) {
+    values.push(patch.semanticFixRounds);
   }
   if (patch.detectionReport !== undefined) {
     values.push(patch.detectionReport === null ? null : JSON.stringify(patch.detectionReport));

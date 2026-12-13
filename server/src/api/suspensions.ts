@@ -15,11 +15,25 @@ import {
 } from '../pipeline/store';
 import { resolveFromSuspension, rewriteFromSuspension, continueFromSuspensions, PipelineStageError, QuoteStaleError } from '../pipeline/verify';
 import { countPendingSuspensions, resolveSuspension } from '../pipeline/store';
+import { applyFactResolution, proposeFactResolution, FactResolutionParseError } from '../facts/fact-resolution';
 import { HttpError } from './errors';
 import { parseBody, parseId, readJson } from './validate';
 
+const factUpdateSchema = z
+  .object({
+    table: z.enum(['state', 'relation', 'timeline', 'foreshadow']),
+    id: z.number().int().positive(),
+    content: z.string().min(1),
+    evidence: z.string(),
+  })
+  .strict();
+
 const resolveSchema = z
-  .object({ resolution: z.enum(['ignore', 'fact']) })
+  .object({
+    resolution: z.enum(['ignore', 'fact']),
+    /** 修事实闭环（#165）：确认后的修正提案（预览端点产出），先落库再裁决续跑 */
+    factUpdates: z.array(factUpdateSchema).max(20).optional(),
+  })
   .strict();
 
 /** 批量裁决（D4 #70）：收件箱勾选项一次处理；rewrite 不入批量（定向重写本身是长任务） */
@@ -40,6 +54,7 @@ function mapSuspensionError(cause: unknown): unknown {
     return new HttpError(409, `${cause.message}（挂起的引文已随正文修改失效，重新评估会产生新的挂起项）`);
   }
   if (cause instanceof PipelineStageError) return new HttpError(502, cause.message);
+  if (cause instanceof FactResolutionParseError) return new HttpError(502, `修正提案生成失败：${cause.message}`);
   return cause;
 }
 
@@ -79,14 +94,43 @@ export function suspensionsRoutes(deps: { db: DB; llm: LLMProvider }) {
     }
   });
 
+  // 修事实预览（#165）：LLM 依据矛盾+正文+事实库现况提出事实行修正提案，作者预览确认后
+  // 经 resolve 端点携带 factUpdates 落库。只读不落库，失败不产生任何副作用。
+  app.post('/books/:id/chapters/:idx/suspensions/:sid/resolve-fact-preview', async (c) => {
+    const bookId = parseId(c.req.param('id'));
+    requireBook(db, bookId, c.req.param('id'));
+    const idx = parseId(c.req.param('idx'));
+    const sid = parseId(c.req.param('sid'));
+    const item = requirePendingItem(db, bookId, idx, sid);
+    if (item.source !== 'semantic') throw new HttpError(409, '修事实预览仅适用于事实矛盾（semantic）挂起项');
+    const draft = getRun(db, bookId, idx)?.draftContent ?? null;
+    if (draft === null) throw new HttpError(409, '正文草稿缺失（断点状态不一致），无法生成修正提案');
+    try {
+      const preview = await proposeFactResolution(db, llm, bookId, {
+        quote: item.detail.quote ?? '',
+        explanation: item.reason,
+        factHint: item.detail.factHint ?? '',
+        draft,
+      });
+      return c.json({ preview });
+    } catch (cause) {
+      throw mapSuspensionError(cause);
+    }
+  });
+
   app.post('/books/:id/chapters/:idx/suspensions/:sid/resolve', async (c) => {
     const bookId = parseId(c.req.param('id'));
     requireBook(db, bookId, c.req.param('id'));
     const idx = parseId(c.req.param('idx'));
     const sid = parseId(c.req.param('sid'));
     const item = requirePendingItem(db, bookId, idx, sid);
-    const { resolution } = parseBody(resolveSchema, await readJson(c));
+    const { resolution, factUpdates } = parseBody(resolveSchema, await readJson(c));
     try {
+      // 修事实闭环（#165）：确认后的提案先落库（行不存在则跳过，apply 内逐条校验），
+      // 再走裁决续跑——复检看到的就是修正后的事实库
+      if (resolution === 'fact' && factUpdates && factUpdates.length > 0) {
+        applyFactResolution(db, bookId, factUpdates);
+      }
       await resolveFromSuspension(db, llm, bookId, idx, item, resolution);
       return c.json(toActionResult(db, bookId, idx));
     } catch (cause) {

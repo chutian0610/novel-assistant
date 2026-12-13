@@ -20,6 +20,7 @@ import {
   seedCharacterState,
   seedChapterOutline,
   seedRelation,
+  seedTimelineEvent,
   seedVolume,
 } from './helpers';
 import { buildSemanticMessages } from '../src/pipeline/verify';
@@ -204,6 +205,10 @@ it('语义冲突挂起管线，修事实裁决后自动提交', async () => {
       draft: draftResult(PASS_TEXT),
       verify: semanticResult([{ quote: SEM_QUOTE_OLD, explanation: '皇帝已被软禁，不可能当场赐袍', factHint: '皇帝被软禁' }]),
     },
+    respondSequence: {
+      // 第 1 次=初始正文；第 2 次=#165 自动修复轮的重写产物：段级原样返回（模拟修不掉）→ 复检仍冲突 → 挂起
+      draft: [draftResult(PASS_TEXT), draftResult(SEM_QUOTE_OLD)],
+    },
   });
   const { env, bookId } = await seedPipelineBook(llm);
 
@@ -229,6 +234,10 @@ it('语义冲突一键重写：改写冲突句后复检通过并自动提交', a
       draft: draftResult(PASS_TEXT),
       verify: semanticResult([{ quote: SEM_QUOTE_OLD, explanation: '与事实库矛盾', factHint: '' }]),
     },
+    respondSequence: {
+      // 第 1 次=初始正文；第 2 次=#165 自动修复轮：段级原样返回（修不掉）→ 挂起后走人工重写
+      draft: [draftResult(PASS_TEXT), draftResult(SEM_QUOTE_OLD)],
+    },
   });
   const { env, bookId } = await seedPipelineBook(llm);
   await generate(env, bookId);
@@ -241,7 +250,8 @@ it('语义冲突一键重写：改写冲突句后复检通过并自动提交', a
   expect(res.status).toBe(200);
   expect(res.body.run).toMatchObject({ status: 'done' });
   expect(res.body.chapter.content).toBe(PASS_TEXT.replace(SEM_QUOTE_OLD, SEM_QUOTE_NEW));
-  expect(llm.calls.filter((call) => call.task === 'verify')).toHaveLength(2);
+  // verify 3 次：首轮 + 自动修复轮复检 + 人工重写后复检（#165）
+  expect(llm.calls.filter((call) => call.task === 'verify')).toHaveLength(3);
 });
 
 it('quote 失效：正文挂起后被修改，rewrite 返回 409 可读提示而非 500（issue #62）', async () => {
@@ -469,4 +479,125 @@ it('auto 消除的矛盾回升置信度后重建挂起：auto 不是裁决（#16
   const pending = await pendingSuspensions(env, bookId);
   expect(pending).toHaveLength(1);
   expect((pending[0].detail as { quote?: string }).quote).toBe(QUOTE_B);
+});
+
+it('语义冲突先自动修一轮：修好直接提交，不进挂起队列（#165）', async () => {
+  const llm = new FakeLLM({
+    respond: {
+      draft: draftResult(PASS_TEXT),
+      verify: semanticResult([{ quote: SEM_QUOTE_OLD, explanation: '皇帝已被软禁，不可能当场赐袍', factHint: '皇帝被软禁' }]),
+    },
+    respondSequence: {
+      // 第 1 次 draft=初始正文；第 2 次=自动修复轮的重写产物（段级替换句）；verify 第 1 轮冲突、复检干净
+      draft: [draftResult(PASS_TEXT), draftResult(SEM_QUOTE_NEW)],
+      verify: [semanticResult([{ quote: SEM_QUOTE_OLD, explanation: '皇帝已被软禁，不可能当场赐袍', factHint: '' }]), semanticResult([])],
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+
+  const res = await generate(env, bookId);
+  expect(res.status).toBe(200);
+  expect(res.body.run).toMatchObject({ status: 'done', semanticFixRounds: 1 });
+  expect(res.body.chapter.content).toBe(PASS_TEXT.replace(SEM_QUOTE_OLD, SEM_QUOTE_NEW));
+  // 全程无挂起：队列里连 resolved 项都没有（首冲突不建项）
+  const all = await env.request.get(`/api/books/${bookId}/suspensions`);
+  expect(all.body.items).toHaveLength(0);
+  // draft 调用 2 次（初始+自动重写）、verify 2 次（首轮+复检）
+  expect(llm.calls.filter((call) => call.task === 'draft')).toHaveLength(2);
+  expect(llm.calls.filter((call) => call.task === 'verify')).toHaveLength(2);
+  // 自动重写的问题描述带矛盾说明（模型知道向事实看齐）
+  const rewriteCall = llm.calls.filter((call) => call.task === 'draft')[1]!;
+  expect(rewriteCall.req.messages[1]!.content).toContain('皇帝已被软禁');
+});
+
+it('自动修一轮仍冲突：复检后照常挂起，语义轮只此一轮（#165）', async () => {
+  const llm = new FakeLLM({
+    respond: {
+      draft: draftResult(PASS_TEXT),
+      verify: semanticResult([{ quote: SEM_QUOTE_OLD, explanation: '皇帝已被软禁，不可能当场赐袍', factHint: '' }]),
+    },
+    respondSequence: {
+      // 重写产物仍含同一引文（模拟修不掉）
+      draft: [draftResult(PASS_TEXT), draftResult(PASS_TEXT)],
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+
+  const res = await generate(env, bookId);
+  expect(res.status).toBe(200);
+  expect(res.body.run).toMatchObject({ status: 'suspended', semanticFixRounds: 1, fixRounds: 0 });
+  const items = await pendingSuspensions(env, bookId);
+  expect(items).toHaveLength(1);
+  expect(items[0]).toMatchObject({ source: 'semantic' });
+  // draft 2 次（初始+自动重写）、verify 2 次（首轮+复检）；检测轮计数未被挤占（fixRounds=0）
+  expect(llm.calls.filter((call) => call.task === 'draft')).toHaveLength(2);
+  expect(llm.calls.filter((call) => call.task === 'verify')).toHaveLength(2);
+});
+
+it('修事实闭环 API：预览出提案→确认落库→复检提交，事实行真实更新（#165）', async () => {
+  const CONFLICT = { quote: SEM_QUOTE_OLD, explanation: '皇帝已被软禁，不可能当场赐袍', factHint: '', confidence: 'high' };
+  const llm = new FakeLLM({
+    respond: {
+      draft: draftResult(PASS_TEXT),
+      verify: semanticResult([CONFLICT]),
+      // 修正提案：正文为准，修正时间轴行
+      extract: {
+        content: JSON.stringify({
+          rationale: '正文为准：皇帝并未被软禁，当场赐袍成立',
+          updates: [{ table: 'timeline', id: 1, content: '皇帝御驾亲征得胜，金銮殿当场赐袍。', evidence: '金銮殿上抚掌大笑' }],
+        }),
+        model: 'fake-extract',
+      },
+    },
+    respondSequence: {
+      // 自动修复轮段级原样返回（修不掉）→ 挂起；verify 序列：首轮冲突、复检冲突、修事实后复检干净
+      draft: [draftResult(PASS_TEXT), draftResult(SEM_QUOTE_OLD)],
+      verify: [semanticResult([CONFLICT]), semanticResult([CONFLICT]), semanticResult([])],
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+  await configureRoute(env.request, 'extract'); // 修正提案走 extract 路由
+  const event = await seedTimelineEvent(env.request, bookId, { chapter: 1, title: '赐袍事件', content: '皇帝被软禁于深宫。' });
+
+  await generate(env, bookId);
+  const [item] = await pendingSuspensions(env, bookId);
+  expect(item).toMatchObject({ source: 'semantic' });
+
+  // 预览：提案带原值→新值，指向真实存在的时间轴行
+  const previewRes = await env.request.post(`/api/books/${bookId}/chapters/1/suspensions/${item.id}/resolve-fact-preview`, {});
+  expect(previewRes.status).toBe(200);
+  expect(previewRes.body.preview.rationale).toContain('正文为准');
+  expect(previewRes.body.preview.entries).toHaveLength(1);
+  expect(previewRes.body.preview.entries[0]).toMatchObject({
+    table: 'timeline',
+    id: event.id,
+    before: '皇帝被软禁于深宫。',
+    after: '皇帝御驾亲征得胜，金銮殿当场赐袍。',
+  });
+
+  // 确认：提案随 resolve 落库 → 事实行真实更新 → 复检干净提交
+  const resolveRes = await env.request.post(`/api/books/${bookId}/chapters/1/suspensions/${item.id}/resolve`, {
+    resolution: 'fact',
+    factUpdates: [{ table: 'timeline', id: event.id, content: '皇帝御驾亲征得胜，金銮殿当场赐袍。', evidence: '金銮殿上抚掌大笑' }],
+  });
+  expect(resolveRes.status).toBe(200);
+  expect(resolveRes.body.run).toMatchObject({ status: 'done' });
+  expect(env.db.prepare('SELECT content FROM timeline_events WHERE id = ?').get(event.id)).toMatchObject({
+    content: '皇帝御驾亲征得胜，金銮殿当场赐袍。',
+  });
+});
+
+it('修事实预览仅适用于 semantic 项：detection 项 409（#165）', async () => {
+  const llm = new FakeLLM({
+    respond: { draft: draftResult(FAIL_TEXT), verify: semanticResult([]) },
+    // 检测 fix 两轮的重写产物都用坏句段（保持不达标），轮次用尽 → collaborative 下挂起
+    respondSequence: { draft: [draftResult(FAIL_TEXT), draftResult(STILL_BAD_REWRITE), draftResult(STILL_BAD_REWRITE)] },
+  });
+  const { env, bookId } = await seedPipelineBook(llm, { configureVerify: true });
+  // 默认预设即 collaborative：detection 挂起不经 auto-ignore，可直接验证 409 分支
+  await generate(env, bookId);
+  const [item] = await pendingSuspensions(env, bookId);
+  expect(item.source).toBe('detection');
+  const res = await env.request.post(`/api/books/${bookId}/chapters/1/suspensions/${item.id}/resolve-fact-preview`, {});
+  expect(res.status).toBe(409);
 });
