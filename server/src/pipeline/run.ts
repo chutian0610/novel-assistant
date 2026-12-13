@@ -50,10 +50,11 @@ export class PipelinePreconditionError extends Error {
  * 思考段可在 1.3k~13.7k+ tokens 间波动，预算紧了直接 502 空回复（验收发现 #10），故可配且默认给足 */
 const DRAFT_MAX_TOKENS = Number(process.env.DRAFT_MAX_TOKENS) || 32768;
 
-const DRAFT_SYSTEM_PROMPT = `你是网文作者。根据给定的书契约、本章大纲、出场角色运行时与相关素材，写出本章正文。要求：
+const DRAFT_SYSTEM_PROMPT = `你是网文作者。根据给定的书契约、本章大纲、出场角色运行时、事实快照与相关素材，写出本章正文。要求：
 - 只输出正文本身：不要输出章节标题、序号、小标题、说明或任何额外文字。
 - 篇幅 2000-4000 字。
-- 遵守书契约的题材与基调，按本章大纲推进剧情，人物言行与角色运行时保持一致。`;
+- 遵守书契约的题材与基调，按本章大纲推进剧情，人物言行与角色运行时保持一致。
+- 事实快照（人物关系、时间轴、伏笔账本）是前文既定事实：不得改写已发生事件（人物、动作、结果须与时间轴一致），不得与最新角色状态矛盾；伏笔按账本计划推进，不得提前揭底或变更兑现方式。`;
 
 export interface PipelineResult {
   /** commit 完成返回章节；挂起（闸门未过）返回 null */

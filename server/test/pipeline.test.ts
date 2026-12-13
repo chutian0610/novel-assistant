@@ -119,6 +119,7 @@ it('全管线 happy path：prepare 装填 → draft 生成 → verify 双报告 
     'outline',
     'recentSummaries',
     'characters',
+    'facts',
     'relevance',
   ]);
   expect(res.body.run.detectionReport.metrics).toHaveLength(8);

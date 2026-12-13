@@ -125,6 +125,7 @@ it('档案进入预算装填必带层：预算再小也不截断', async () => {
     'outline',
     'recentSummaries',
     'characters',
+    'facts',
     'relevance',
   ]);
 });

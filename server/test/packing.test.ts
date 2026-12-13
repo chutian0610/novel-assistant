@@ -11,6 +11,9 @@ import {
   seedChapterOutline,
   seedMaterial,
   seedBookMaterial,
+  seedForeshadow,
+  seedRelation,
+  seedTimelineEvent,
   seedVolume,
   type TestEnv,
 } from './helpers';
@@ -66,7 +69,11 @@ async function seedLayeredScene(request: TestEnv['request']) {
 }
 
 describe('T9 注入视图：分层装填', () => {
-  it('为章生成注入视图：四层结构、内容与 token 数齐备', async () => {
+  it('默认预算 12000（#162 起必带层含事实快照）', () => {
+    expect(DEFAULT_BUDGET_TOKENS).toBe(12000);
+  });
+
+  it('为章生成注入视图：五层必带结构、内容与 token 数齐备', async () => {
     const { request } = createTestApp();
     const { book, volume, m1, m2 } = await seedLayeredScene(request);
 
@@ -88,9 +95,10 @@ describe('T9 注入视图：分层装填', () => {
       'outline',
       'recentSummaries',
       'characters',
+      'facts',
       'relevance',
     ]);
-    expect(view.layers.map((layer) => layer.kind)).toEqual(['must', 'must', 'must', 'must', 'must', 'relevance']);
+    expect(view.layers.map((layer) => layer.kind)).toEqual(['must', 'must', 'must', 'must', 'must', 'must', 'relevance']);
     // 每层 token 数等于其条目之和；全局 usedTokens 等于各层之和
     for (const layer of view.layers) {
       expect(layer.tokens).toBe(layer.items.reduce((sum, item) => sum + item.tokens, 0));
@@ -516,5 +524,33 @@ describe('T15 前文摘要层', () => {
     expect(lastDraft).toContain('【前文摘要】');
     expect(lastDraft).toContain('第2章：');
     expect(lastDraft).toContain('第1章：');
+  });
+});
+
+describe('#162 事实快照层', () => {
+  it('三表进必带层：关系/时间轴/伏笔逐条注入，角色状态不重复', async () => {
+    const { request } = createTestApp();
+    const book = await seedBook(request);
+    const volume = await seedVolume(request, book.id);
+    await seedChapterOutline(request, book.id, volume.id);
+    await seedCharacterState(request, book.id, { name: '陆沉舟', chapter: 1, category: 'injury' });
+    await seedRelation(request, book.id, { chapter: 1 });
+    await seedTimelineEvent(request, book.id, { chapter: 1 });
+    await seedForeshadow(request, book.id, { plantedChapter: 1 });
+
+    const res = await pack(request, book.id, 1);
+    expect(res.status).toBe(200);
+    const view = res.body as InjectionView;
+    const facts = layerOf(view, 'facts');
+    expect(facts.kind).toBe('must');
+    expect(facts.items.map((item) => item.refType)).toEqual(['fact-relation', 'timeline-event', 'foreshadow']);
+    expect(facts.items.map((item) => item.sourceChapter)).toEqual([1, 1, 1]);
+    expect(facts.items.every((item) => item.tokens > 0 && item.text.trim() !== '')).toBe(true);
+    // 行文本格式由 fact-snapshot.test.ts 的字面量金串钉死（此处只断结构，避免副本漂移）
+    // 角色状态只在 characters 层，不重复进 facts 层
+    expect(layerOf(view, 'characters').items).toHaveLength(1);
+    // 事实快照层永不截断：极小预算下仍完整返回
+    const tight = await pack(request, book.id, 1, 1);
+    expect(layerOf(tight.body as InjectionView, 'facts').items).toHaveLength(3);
   });
 });

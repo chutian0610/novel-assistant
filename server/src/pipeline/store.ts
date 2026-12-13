@@ -11,7 +11,11 @@ export interface SemanticConflict {
   explanation: string;
   /** 冲突的事实摘要（可为空串） */
   factHint: string;
+  /** 核查置信度（#162）：low 不建挂起（降噪），缺省按 high（兼容旧报告/旧响应格式） */
+  confidence?: SemanticConfidence;
 }
+
+export type SemanticConfidence = 'high' | 'medium' | 'low';
 
 export interface SemanticReport {
   conflicts: SemanticConflict[];
@@ -548,6 +552,8 @@ export interface SuspensionDetail {
   quote?: string;
   explanation?: string;
   factHint?: string;
+  /** 语义项：核查置信度（#162；low 不建项，此处恒 high/medium） */
+  confidence?: SemanticConfidence;
 }
 
 export interface SuspensionRecord {

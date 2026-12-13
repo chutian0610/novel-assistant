@@ -9,7 +9,7 @@ const route = useRoute();
 const bookId = computed(() => Number(route.params.id));
 
 // 服务端 DEFAULT_BUDGET_TOKENS 的镜像值（packing 模块）
-const DEFAULT_BUDGET_TOKENS = 8000;
+const DEFAULT_BUDGET_TOKENS = 12000;
 
 const book = ref<Book | null>(null);
 const outlineTree = ref<OutlineTree | null>(null);
@@ -30,6 +30,9 @@ const REF_TYPE_LABELS: Record<PackingItem['refType'], string> = {
   'chapter-outline': '章纲',
   'chapter-summary': '滚动摘要',
   'character-state': '角色运行时',
+  'fact-relation': '人物关系',
+  'timeline-event': '时间轴',
+  foreshadow: '伏笔',
   material: '素材',
 };
 
