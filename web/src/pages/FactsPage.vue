@@ -174,7 +174,7 @@ onMounted(load);
     <header class="page-head">
       <RouterLink :to="`/books/${bookId}`" class="muted small">← 返回书详情</RouterLink>
       <h1>事实面板<template v-if="book"> · {{ book.title }}</template></h1>
-      <p class="page-sub">事实是带时序的行：每条都带来源章与原文证据（ADR-0002）。本面板全部手动维护，章节落稿后由管线自动回灌（后续版本）。</p>
+      <p class="page-sub">事实是带时序与出处的设定行：每条都注明来源章和原文证据，可回溯核对。这里可手动维护；章节落稿后管线也会自动回灌本章事实，回灌失败可手动重灌。</p>
     </header>
 
     <BookNav :book-id="bookId" />

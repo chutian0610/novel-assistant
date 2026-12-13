@@ -115,8 +115,8 @@ onMounted(load);
       <RouterLink :to="`/books/${bookId}`" class="muted small">← 返回书详情</RouterLink>
       <h1>注入视图<template v-if="book"> · {{ book.title }}</template></h1>
       <p class="page-sub">
-        装填进 prompt 的子集：必带层（书契约 / 作者偏好 / 本章大纲 / 出场角色运行时）永不丢失，相关性层按相关度选材、按预算截断，
-        注入一律按章节号升序（ADR-0002）。全量库与注入视图严格分离。
+        本次生成实际会带入模型的资料。必带层（书契约 / 作者偏好 / 本章大纲 / 出场角色现状）永不丢失；
+        相关层按「与本章的相关性」挑选、超预算截断；注入一律按章节号升序。素材库全量与本次带入的资料严格分离。
       </p>
     </header>
 
@@ -169,7 +169,7 @@ onMounted(load);
               <span class="chip chip-static">{{ layer.kind === 'must' ? '必带层' : '相关性层' }}</span>
               <span v-if="layer.truncated" class="chip chip-static pack-chip-warn">已截断 · 放下 {{ layer.droppedCount }} 条</span>
             </h2>
-            <span class="muted small">{{ layer.tokens }} tok · 占预算 {{ percentOf(layer.tokens) }}%</span>
+            <span class="muted small" title="按模型分词的估算字数">{{ layer.tokens }} 字（估） · 占预算 {{ percentOf(layer.tokens) }}%</span>
           </div>
           <div v-if="layer.items.length === 0" class="empty muted">
             <template v-if="layer.key === 'characters'">本章之前没有角色运行时记录。</template>
@@ -185,9 +185,9 @@ onMounted(load);
                 <span class="chip chip-static">{{ REF_TYPE_LABELS[item.refType] }}</span>
                 <span v-if="item.sourceChapter !== null" class="chip chip-static">第{{ item.sourceChapter }}章</span>
                 <span v-if="item.rank !== undefined" class="chip chip-static">相关度 #{{ item.rank }}</span>
-                <span v-if="item.bm25Rank !== undefined" class="chip chip-static">BM25 #{{ item.bm25Rank }}</span>
+                <span v-if="item.bm25Rank !== undefined" class="chip chip-static" title="词面检索名次（按字面重合度排序）">词面 #{{ item.bm25Rank }}</span>
                 <span v-if="item.vectorRank !== undefined" class="chip chip-static">向量 #{{ item.vectorRank }}</span>
-                <span class="pack-item-tokens muted small">{{ item.tokens }} tok</span>
+                <span class="pack-item-tokens muted small">{{ item.tokens }} 字（估）</span>
               </div>
               <p class="pack-item-text">{{ item.text }}</p>
             </li>
