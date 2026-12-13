@@ -22,6 +22,7 @@ import {
   seedRelation,
   seedVolume,
 } from './helpers';
+import { buildSemanticMessages } from '../src/pipeline/verify';
 
 interface SeedOptions {
   draftSequence?: { content: string; model: string }[];
@@ -356,4 +357,60 @@ it('人工编辑正文后指标重算（纯检测，不调 LLM）', async () => 
   const metrics = await env.request.get(`/api/books/${bookId}/metrics`);
   expect(metrics.body.items[0].wordCount).toBe(158); // FAIL_TEXT 的词元数
   expect(llm.calls.length).toBe(before); // 编辑重算不走 LLM
+});
+
+it('low confidence 语义冲突不建挂起：降噪直接放行（#162）', async () => {
+  const llm = new FakeLLM({
+    respond: {
+      draft: draftResult(PASS_TEXT),
+      verify: semanticResult([{ quote: SEM_QUOTE_OLD, explanation: '疑似矛盾但拿不准', factHint: '', confidence: 'low' }]),
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+
+  const res = await generate(env, bookId);
+  expect(res.status).toBe(200);
+  // 拿不准的冲突不打扰作者：章节直接 commit，不进挂起队列
+  expect(res.body.run).toMatchObject({ status: 'done' });
+  expect(await pendingSuspensions(env, bookId)).toHaveLength(0);
+});
+
+it('medium/high confidence 语义冲突照常挂起，detail 带置信度（#162）', async () => {
+  const llm = new FakeLLM({
+    respond: {
+      draft: draftResult(PASS_TEXT),
+      verify: semanticResult([
+        { quote: SEM_QUOTE_OLD, explanation: '明确矛盾', factHint: '', confidence: 'high' },
+        { quote: '他转身离去，消失在夜色里。', explanation: '高度疑似与时间轴冲突', factHint: '', confidence: 'medium' },
+      ]),
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+
+  const res = await generate(env, bookId);
+  expect(res.body.run).toMatchObject({ status: 'suspended' });
+  const items = await pendingSuspensions(env, bookId);
+  expect(items).toHaveLength(2);
+  expect(items.map((item) => (item.detail as { confidence?: string }).confidence).sort()).toEqual(['high', 'medium']);
+});
+
+it('语义核查上下文与 draft 同源快照：章号 + 截至本章说明 + 判定规则（#162）', async () => {
+  const llm = new FakeLLM({ respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]) } });
+  const { env, bookId } = await seedPipelineBook(llm);
+
+  const messages = buildSemanticMessages(env.db, bookId, 2, PASS_TEXT);
+  const system = messages[0]!.content;
+  // 判定规则降噪三件套
+  expect(system).toContain('只报确定性矛盾');
+  expect(system).toContain('拿不准');
+  expect(system).toContain('正常演进');
+  expect(system).toContain('confidence');
+  const user = messages[1]!.content;
+  // 本章章号 + 快照时点说明（时序演进规则的前提）
+  expect(user).toContain('本章是第 2 章');
+  expect(user).toContain('截至本章之前');
+  expect(user).toContain('【正文（第 2 章）】');
+  // 与 draft 注入同源：seedPipelineBook 预置的关系行逐字出现（facts/snapshot.ts 渲染器）
+  expect(user).toContain('陆沉舟 → 玄阳真人：师徒（第');
+  expect(user).toContain('陆沉舟·possession（第1章）：持有半块染血令牌。');
 });

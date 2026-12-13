@@ -11,7 +11,13 @@ import type { DB } from '../db/open';
 import { extractFacts } from '../facts/extract-facts';
 import { analyzeChapter } from '../radar/analyze';
 import { syncChapterBlockEmbeddings } from '../embeddings/store';
-import { listCharacterRelations, listCharacterStates, listForeshadows, listTimelineEvents } from '../facts/store';
+import {
+  buildFactSnapshot,
+  renderEventLine,
+  renderForeshadowLine,
+  renderRelationLine,
+  renderStateLine,
+} from '../facts/snapshot';
 import { RouteNotConfiguredError } from '../llm/routed';
 import { resolveRoute } from '../llm/resolver';
 import { parseLooseJson } from '../llm/parse';
@@ -32,6 +38,7 @@ import {
   type PipelineRunRecord,
   type PipelineStage,
   type SemanticConflict,
+  type SemanticConfidence,
   type SemanticReport,
   type SuspensionRecord,
 } from './store';
@@ -57,9 +64,6 @@ export const MAX_FIX_ROUNDS = 2;
 
 /** 语义冲突清单上限（防 prompt 失控） */
 const MAX_CONFLICTS = 20;
-
-/** 事实库各表进入核查上下文的条数上限 */
-const FACT_CONTEXT_LIMIT = 100;
 
 /** 阶段执行失败（产物已落盘、run 已记 failed），API 层映射 502 */
 /** semantic 挂起的 quote 在正文变更后失效（issue #62）：rewrite 无法定位段落，
@@ -112,11 +116,20 @@ export async function driveVerification(
 
 // ---------- verify：双报告 ----------
 
-/** 语义核查 system prompt：对照事实库找矛盾，只输出 JSON */
-const SEMANTIC_SYSTEM_PROMPT = `你是小说事实核查员。对照给定的事实库检查正文是否存在与之矛盾的设定或情节（人物状态、人物关系、时间线、伏笔等）。
+/**
+ * 语义核查 system prompt（#162 降噪版）：对照事实快照找矛盾，只输出 JSON。
+ * 判定规则与 confidence 分级是 grill 裁决的降噪三件套——此前仅一句「检查是否存在矛盾」，
+ * 无时序演进规则、无保守指令，核查器天然偏激进（春台几许前 4 章 14 条冲突的直接成因之一）。
+ */
+const SEMANTIC_SYSTEM_PROMPT = `你是小说事实核查员。对照给定的事实快照（人物状态、人物关系、时间轴、伏笔账本）检查正文是否存在与之矛盾的设定或情节。
+判定规则：
+- 只报确定性矛盾：正文陈述与事实快照明确相悖才报；拿不准、无法从给定信息确认的，一律不报。
+- 事实按章号演进：角色状态与人物关系以最新章为准，旧状态被新状态取代是正常演进，不是矛盾；剧情正常推进（伤愈、关系变化、获得新物品、境界提升）不算冲突，只有与最新状态明确相悖才算。
+- 时间轴事件是既成事实：正文重述既有事件时，人物、动作、结果必须与记录一致，改写即冲突；推进新剧情不是冲突。
+- 伏笔按账本计划兑现是正常推进；提前揭底、变更兑现方式或与埋设内容矛盾才是冲突。
 只输出 JSON，不要输出任何其他文字。格式：
-{"conflicts":[{"quote":"正文中矛盾的原句","explanation":"矛盾说明","factHint":"冲突的事实摘要"}]}
-无矛盾时 conflicts 为空数组。quote 必须是正文中的原句摘录。`;
+{"conflicts":[{"quote":"正文中矛盾的原句","explanation":"矛盾说明","factHint":"冲突的事实摘要","confidence":"high|medium|low"}]}
+无矛盾时 conflicts 为空数组。quote 必须是正文中的原句摘录；confidence 取值 high（明确相悖）、medium（高度疑似）、low（存疑，仅供报告参考）。`;
 
 async function executeVerify(db: DB, llm: LLMProvider, bookId: number, idx: number, run: PipelineRunRecord): Promise<void> {
   const draft = run.draftContent;
@@ -126,7 +139,7 @@ async function executeVerify(db: DB, llm: LLMProvider, bookId: number, idx: numb
   try {
     if (!resolveRoute(db, 'verify')) throw new RouteNotConfiguredError('verify');
     const result = await llm.complete('verify', {
-      messages: buildSemanticMessages(db, bookId, draft),
+      messages: buildSemanticMessages(db, bookId, idx, draft),
       temperature: 0.2,
       // 语义核查是思考量最失控的任务（全文+事实库多约束），独立预算给到 64k（issue #64）
       maxTokens: VERIFY_MAX_TOKENS,
@@ -176,34 +189,37 @@ function sanitizeConflict(raw: unknown): SemanticConflict | null {
   const explanation = typeof record.explanation === 'string' ? record.explanation.trim() : '';
   const factHint = typeof record.factHint === 'string' ? record.factHint.trim() : '';
   if (quote === '' || explanation === '') return null;
-  return { quote, explanation, factHint };
+  return { quote, explanation, factHint, confidence: sanitizeConfidence(record.confidence) };
 }
 
-/** 核查上下文：正文 + 事实库四表（截取最近 FACT_CONTEXT_LIMIT 条） */
-function buildSemanticMessages(db: DB, bookId: number, draft: string): ChatMessage[] {
-  const states = listCharacterStates(db, bookId).slice(-FACT_CONTEXT_LIMIT);
-  const relations = listCharacterRelations(db, bookId).slice(-FACT_CONTEXT_LIMIT);
-  const events = listTimelineEvents(db, bookId).slice(-FACT_CONTEXT_LIMIT);
-  const foreshadows = listForeshadows(db, bookId).slice(-FACT_CONTEXT_LIMIT);
+/** confidence 解析：非法/缺省一律按 high（兼容旧响应格式与旧报告，语义上宁报不漏） */
+function sanitizeConfidence(raw: unknown): SemanticConfidence {
+  return raw === 'high' || raw === 'medium' || raw === 'low' ? raw : 'high';
+}
 
-  const sections: string[] = [`【正文】\n${draft}`];
-  if (states.length > 0) {
-    sections.push(
-      `【角色运行时】\n${states.map((state) => `- ${state.name}·${state.category}（第${state.chapter}章）：${state.content}`).join('\n')}`
-    );
+/**
+ * 核查上下文（#162）：正文 + 与 draft 注入同源的事实快照（facts/snapshot.ts 单一口径）。
+ * 告知本章章号与「快照截至本章之前」——时序演进规则的前提是模型知道现在写到哪章、
+ * 快照是什么时点。此前四表逐行注入原始历史（角色状态切片口径还恰好取到最旧行），
+ * 是「旧真话撞新剧情」假阳性的直接来源。
+ */
+export function buildSemanticMessages(db: DB, bookId: number, idx: number, draft: string): ChatMessage[] {
+  const snapshot = buildFactSnapshot(db, bookId);
+  const sections: string[] = [
+    `本章是第 ${idx} 章；以下事实快照是截至本章之前的既定事实（本章新增事实尚未回灌）。`,
+    `【正文（第 ${idx} 章）】\n${draft}`,
+  ];
+  if (snapshot.states.length > 0) {
+    sections.push(`【角色运行时】\n${snapshot.states.map(renderStateLine).join('\n')}`);
   }
-  if (relations.length > 0) {
-    sections.push(
-      `【人物关系】\n${relations.map((relation) => `- ${relation.fromName} → ${relation.toName}：${relation.relation}（第${relation.chapter}章）`).join('\n')}`
-    );
+  if (snapshot.relations.length > 0) {
+    sections.push(`【人物关系】\n${snapshot.relations.map(renderRelationLine).join('\n')}`);
   }
-  if (events.length > 0) {
-    sections.push(`【时间轴】\n${events.map((event) => `- 第${event.chapter}章 ${event.title}：${event.content}`).join('\n')}`);
+  if (snapshot.events.length > 0) {
+    sections.push(`【时间轴】\n${snapshot.events.map(renderEventLine).join('\n')}`);
   }
-  if (foreshadows.length > 0) {
-    sections.push(
-      `【伏笔账本】\n${foreshadows.map((item) => `- ${item.title}（${item.status}，埋设第${item.plantedChapter}章，目标第${item.targetChapter}章）`).join('\n')}`
-    );
+  if (snapshot.foreshadows.length > 0) {
+    sections.push(`【伏笔账本】\n${snapshot.foreshadows.map(renderForeshadowLine).join('\n')}`);
   }
   return [
     { role: 'system', content: SEMANTIC_SYSTEM_PROMPT },
@@ -432,6 +448,7 @@ function createDetectionItems(db: DB, bookId: number, idx: number, detection: De
 /**
  * 语义项与当前冲突集对账：pending 且冲突消失 → 自动消除；
  * 已裁决（ignore/fact）的 quote 不再重建（人工结论优先）；新冲突建项。
+ * low confidence 冲突不建挂起（#162 降噪：核查器拿不准的只留报告参考，不打扰作者）。
  */
 function reconcileSemanticItems(
   db: DB,
@@ -441,7 +458,8 @@ function reconcileSemanticItems(
   round: number
 ): void {
   const existing = listSuspensions(db, bookId, { idx }).filter((item) => item.source === 'semantic');
-  const quotes = new Set(conflicts.map((conflict) => conflict.quote));
+  const quotable = conflicts.filter((conflict) => conflict.confidence !== 'low');
+  const quotes = new Set(quotable.map((conflict) => conflict.quote));
   for (const item of existing) {
     if (item.status === 'pending' && !quotes.has(item.detail.quote ?? '')) {
       resolveSuspension(db, bookId, idx, item.id, 'auto');
@@ -453,13 +471,18 @@ function reconcileSemanticItems(
   const decidedQuotes = new Set(
     existing.filter((item) => item.status === 'resolved' && quotes.has(item.detail.quote ?? '')).map((item) => item.detail.quote ?? '')
   );
-  for (const conflict of conflicts) {
+  for (const conflict of quotable) {
     if (keptPending.has(conflict.quote) || decidedQuotes.has(conflict.quote)) continue;
     createSuspension(db, bookId, idx, {
       source: 'semantic',
       title: '事实矛盾',
       reason: conflict.explanation,
-      detail: { quote: conflict.quote, explanation: conflict.explanation, factHint: conflict.factHint },
+      detail: {
+        quote: conflict.quote,
+        explanation: conflict.explanation,
+        factHint: conflict.factHint,
+        confidence: conflict.confidence ?? 'high',
+      },
       round,
     });
   }

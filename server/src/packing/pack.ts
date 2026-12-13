@@ -2,6 +2,7 @@ import { getBook, getBookMaterial, type BookMaterialRecord, type BookRecord } fr
 import type { DB } from '../db/open';
 import { embeddingSimilarity, embedRouteModel, getMaterialEmbedding } from '../embeddings/store';
 import { CHARACTER_STATE_CATEGORY_LABELS, listCharacterStates } from '../facts/store';
+import { buildFactSnapshot, renderEventLine, renderForeshadowLine, renderRelationLine } from '../facts/snapshot';
 import { getAuthorProfileView } from '../profile/store';
 import { buildRecallQuery, fuseRanks, ranksFromRows, type RankMap } from '../materials/search';
 import type { MaterialType } from '../materials/store';
@@ -21,7 +22,8 @@ import type { LLMProvider } from '../llm/types';
  *   3. outline         必带——该章相关大纲（所属卷纲 + 该章章纲）
  *   4. recentSummaries 必带——前文摘要（近 K 章滚动摘要，0=关闭，T15）
  *   5. characters      必带——出场角色运行时（各角色各类目在目标章前的最新状态）
- *   6. relevance       相关——混合检索书内引用素材，按相关度选材、按预算截断
+ *   6. facts           必带——事实快照（人物关系/时间轴/伏笔账本，#162：角色状态已在 characters 层，不重复）
+ *   7. relevance       相关——混合检索书内引用素材，按相关度选材、按预算截断
  *
  * 关键决策：
  * - 章号 → 章纲：章纲无章号字段，按大纲树顺序（卷序 + 卷内序）取第 N 条；超出范围报错。
@@ -38,7 +40,8 @@ import type { LLMProvider } from '../llm/types';
  *   按相关度名次整条取舍、填满即停（截断语义，不取半条、不跳过肥条补瘦条）。
  * - 检索走全局索引（FTS 索引 + doc_embeddings 向量），注入用书内覆写后的生效内容。
  */
-export const DEFAULT_BUDGET_TOKENS = 8000;
+/** 注入视图总预算（tokens）：#162 起必带层含事实快照，从 8000 上调（grill 裁决） */
+export const DEFAULT_BUDGET_TOKENS = 12000;
 
 /** 相关性层候选上限：BM25 名次前 200 的素材才进入装填（V1 规模保险丝） */
 const RELEVANCE_CANDIDATE_LIMIT = 200;
@@ -49,7 +52,14 @@ const VECTOR_CANDIDATE_LIMIT = 200;
 /** RRF 融合常数（业界惯例值，平滑单路名次差异） */
 const RRF_K = 60;
 
-export type PackingLayerKey = 'contract' | 'authorProfile' | 'outline' | 'recentSummaries' | 'characters' | 'relevance';
+export type PackingLayerKey =
+  | 'contract'
+  | 'authorProfile'
+  | 'outline'
+  | 'recentSummaries'
+  | 'characters'
+  | 'facts'
+  | 'relevance';
 
 export interface PackingItem {
   refType:
@@ -60,6 +70,9 @@ export interface PackingItem {
     | 'chapter-outline'
     | 'chapter-summary'
     | 'character-state'
+    | 'fact-relation'
+    | 'timeline-event'
+    | 'foreshadow'
     | 'material';
   refId: number | null;
   title: string;
@@ -142,6 +155,7 @@ export async function buildInjectionView(
     outlineLayer(target),
     recentSummariesLayer(db, bookId, chapter),
     charactersLayer(db, bookId, chapter),
+    factsLayer(db, bookId),
   ];
   // 预算是全视图总账：相关性层只能用必带层之外的剩余额度（必带层永不丢失，额度可为负 → 视为 0）
   const mustTokens = must.reduce((sum, layer) => sum + layer.tokens, 0);
@@ -272,6 +286,49 @@ function charactersLayer(db: DB, bookId: number, chapter: number): PackingLayer 
       };
     });
   return layer('characters', '出场角色运行时', 'must', items);
+}
+
+/**
+ * 事实快照层（#162）：人物关系/时间轴/伏笔账本三表进必带层——此前 draft 完全看不见
+ * 这三张表，verify 却拿它们对照正文，模型因未被告知而冲突。角色状态已在 characters 层
+ * （latest-wins 口径相同），不重复注入。行文本与 verify 核查上下文逐字同口径
+ * （facts/snapshot.ts 渲染器单一出口）。
+ */
+function factsLayer(db: DB, bookId: number): PackingLayer {
+  const snapshot = buildFactSnapshot(db, bookId);
+  const items: PackingItem[] = [
+    ...snapshot.relations.map(
+      (relation): PackingItem => ({
+        refType: 'fact-relation',
+        refId: relation.id,
+        title: `${relation.fromName} → ${relation.toName}`,
+        text: renderRelationLine(relation),
+        tokens: estimateTokens(renderRelationLine(relation)),
+        sourceChapter: relation.chapter,
+      })
+    ),
+    ...snapshot.events.map(
+      (event): PackingItem => ({
+        refType: 'timeline-event',
+        refId: event.id,
+        title: event.title,
+        text: renderEventLine(event),
+        tokens: estimateTokens(renderEventLine(event)),
+        sourceChapter: event.chapter,
+      })
+    ),
+    ...snapshot.foreshadows.map(
+      (item): PackingItem => ({
+        refType: 'foreshadow',
+        refId: item.id,
+        title: item.title,
+        text: renderForeshadowLine(item),
+        tokens: estimateTokens(renderForeshadowLine(item)),
+        sourceChapter: item.plantedChapter,
+      })
+    ),
+  ];
+  return layer('facts', '事实快照', 'must', items);
 }
 
 // ---------- 相关性层 ----------
