@@ -9,14 +9,22 @@ const panel = ref<HTMLElement | null>(null);
 const { focusInitial } = useModal(ref(true), panel, () => emit('close'));
 onMounted(focusInitial);
 
-const props = defineProps<{ bookId: number; useRefSkeleton: boolean }>();
+const props = defineProps<{
+  bookId: number;
+  useRefSkeleton: boolean;
+  /** 全书卷规划（#153）：null = 未规划 */
+  plannedVolumes: number | null;
+  /** 现有卷数（含本卷将占的位置） */
+  existingCount: number;
+}>();
 const emit = defineEmits<{ adopted: []; close: [] }>();
 
 // 两段式（issue #143）：先填附加要求点「生成」，而非挂载即生成——hint 必须有机会影响产出
 const phase = ref<'input' | 'loading' | 'result'>('input');
 const hint = ref('');
-// 卷定位（issue #147）：大结局卷收束主线回收伏笔，AI 按此调整叙事弧线
-const isFinal = ref(false);
+// 卷定位（issue #147/#153）：按全书规划预勾选大结局（最后一卷），用户可取消
+const wouldBeFinal = props.plannedVolumes !== null && props.existingCount + 1 >= props.plannedVolumes;
+const isFinal = ref(wouldBeFinal);
 const options = ref<VolumeProposal[]>([]);
 const selected = ref<number | null>(null);
 const loadError = ref<string | null>(null);
@@ -72,6 +80,7 @@ async function adopt() {
 
       <template v-if="phase !== 'result'">
         <p class="muted small">将{{ props.useRefSkeleton ? '参照本书引用的书骨骼' : '不参照书骨骼' }}，基于书契约提出 3 个新卷方案。</p>
+        <p v-if="wouldBeFinal" class="muted small">按全书规划（共 {{ props.plannedVolumes }} 卷），这是最后一卷——已预选「大结局卷」，可取消。</p>
         <label class="checkbox-label" title="收束主线冲突、回收核心伏笔、推向最高潮，卷末不留续读钩子">
           <input v-model="isFinal" type="checkbox" :disabled="phase === 'loading'" /> 这是大结局卷
         </label>

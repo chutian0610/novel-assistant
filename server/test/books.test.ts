@@ -168,3 +168,35 @@ it('契约起草校验：idea 缺失/超长 → 400；路由未配置 → 409；
   expect(missing.status).toBe(502);
   expect(missing.body.error).toContain('缺少');
 });
+
+// ---------- 全书卷规划（#153） ----------
+
+it('契约扩展：plannedVolumes/arcPlan 创建与 PATCH 回读；null 清空规划', async () => {
+  const env = createTestApp();
+  const book = await seedBook(env.request);
+  const patched = await env.request.patch(`/api/books/${book.id}`, {
+    plannedVolumes: 5,
+    arcPlan: '三卷崛起一卷收束',
+  });
+  expect(patched.status).toBe(200);
+  expect(patched.body).toMatchObject({ plannedVolumes: 5, arcPlan: '三卷崛起一卷收束' });
+
+  // 校验：下限/上限
+  expect((await env.request.patch(`/api/books/${book.id}`, { plannedVolumes: 0 })).status).toBe(400);
+  expect((await env.request.patch(`/api/books/${book.id}`, { plannedVolumes: 201 })).status).toBe(400);
+
+  // null 显式清空规划（undefined 语义 = 不动）
+  const cleared = await env.request.patch(`/api/books/${book.id}`, { plannedVolumes: null });
+  expect(cleared.status).toBe(200);
+  expect(cleared.body.plannedVolumes).toBeNull();
+  expect(cleared.body.arcPlan).toBe('三卷崛起一卷收束');
+
+  // 创建时也可带规划
+  const created = await env.request.post('/api/books', {
+    title: '规划齐全的书',
+    plannedVolumes: 3,
+    arcPlan: '两卷争锋一卷收束',
+  });
+  expect(created.status).toBe(201);
+  expect(created.body).toMatchObject({ plannedVolumes: 3, arcPlan: '两卷争锋一卷收束' });
+});

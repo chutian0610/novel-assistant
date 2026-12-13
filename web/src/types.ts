@@ -157,6 +157,10 @@ export interface Book {
   genre: string;
   tone: string;
   promise: string;
+  /** 全书卷规划（#153）：规划总卷数；null = 未规划 */
+  plannedVolumes: number | null;
+  /** 主线弧文本 */
+  arcPlan: string;
   materialCount: number;
   createdAt: string;
   updatedAt: string;

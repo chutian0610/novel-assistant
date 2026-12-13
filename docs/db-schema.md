@@ -50,6 +50,8 @@
 | promise | TEXT | ✓ | '' |  |
 | created_at | TEXT | ✓ | strftime('%Y-%m-%dT%H:%M:%fZ', 'now') |  |
 | updated_at | TEXT | ✓ | strftime('%Y-%m-%dT%H:%M:%fZ', 'now') |  |
+| planned_volumes | INTEGER |  |  |  |
+| arc_plan | TEXT | ✓ | '' |  |
 
 ## chapter_metrics
 

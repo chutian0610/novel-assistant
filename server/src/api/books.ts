@@ -41,6 +41,8 @@ const bookCreateSchema = z
     genre: contractRules.genre.default(''),
     tone: contractRules.tone.default(''),
     promise: contractRules.promise.default(''),
+    plannedVolumes: z.number().int().min(1, '规划卷数至少为 1').max(200, '规划卷数过多').nullable().optional(),
+    arcPlan: z.string().trim().max(2000, '主线弧过长').default(''),
   })
   .strict();
 
@@ -50,6 +52,8 @@ const bookPatchSchema = z
     genre: contractRules.genre.optional(),
     tone: contractRules.tone.optional(),
     promise: contractRules.promise.optional(),
+    plannedVolumes: z.number().int().min(1, '规划卷数至少为 1').max(200, '规划卷数过多').nullable().optional(),
+    arcPlan: z.string().trim().max(2000, '主线弧过长').optional(),
   })
   .strict()
   .refine((patch) => Object.keys(patch).length > 0, '至少提供一个要更新的字段');
