@@ -133,10 +133,12 @@ export function outlinesRoutes(deps: { db: DB; llm: LLMProvider }) {
         skeletonText: skeletonRefText(db, bookId, useRefSkeleton),
       });
 
-      // 单事务批量落 draft（部分失败整体回滚，不留半卷）
-      const created = db.transaction(() =>
-        result.chapters.map((chapter) => createChapterOutline(db, bookId, volumeId, chapter))
-      )();
+      // 单事务批量落 draft（部分失败整体回滚，不留半卷）；事务内复核空卷（外层检查与落库之间的并发铺排 TOCTOU）
+      const created = db.transaction(() => {
+        const existing = db.prepare('SELECT COUNT(*) AS n FROM chapter_outlines WHERE volume_id = ?').get(volumeId) as { n: number };
+        if (existing.n > 0) throw new HttpError(409, '本卷已有章纲（并发铺排），请刷新后查看');
+        return result.chapters.map((chapter) => createChapterOutline(db, bookId, volumeId, chapter));
+      })();
       return c.json({ created, count: created.length, model: result.model }, 201);
     } catch (cause) {
       throw mapOutlineError(cause);

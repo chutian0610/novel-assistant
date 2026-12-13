@@ -30,6 +30,39 @@ const MAX_OPTIONS = 5;
 const MAX_TITLE_LENGTH = 200;
 const MAX_SUMMARY_LENGTH = 20_000;
 
+// ---------- 上下文行与调用样板（三个生成服务共用，防口径漂移——#141 审查提取） ----------
+
+function contractLine(book: BookRecord): string {
+  return `【书契约】书名：${book.title || '未定'}；题材：${book.genre || '未填'}；基调：${book.tone || '未填'}；对读者的承诺：${book.promise || '未填'}`;
+}
+
+function volumeListLine(volumes: { title: string; summary: string; chapterCount: number }[]): string {
+  if (volumes.length === 0) return '【已有卷】无，这是本书第一卷';
+  return `【已有卷】${volumes.map((v, i) => `第${i + 1}卷《${v.title}》约${v.chapterCount}章：${v.summary || '（无）'}`).join('；')}`;
+}
+
+function skeletonLine(skeletonText: string | undefined): string | null {
+  return skeletonText ? `【参照书骨骼】${skeletonText}` : null;
+}
+
+/** outline 任务统一调用样板：system/user + temperature/maxTokens（各服务只差 prompt 文案与温度） */
+async function completeOutline(
+  llm: LLMProvider,
+  systemPrompt: string,
+  userContent: string,
+  temperature: number
+): Promise<{ content: string; model: string }> {
+  const result = await llm.complete('outline', {
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userContent },
+    ],
+    temperature,
+    maxTokens: STRUCTURED_MAX_TOKENS,
+  });
+  return { content: result.content, model: result.model };
+}
+
 const EXPAND_PROMPT = `你是网文大纲编辑。给定书契约、卷纲与某章的当前章纲，为该章提出 3-5 个差异化的剧情展开方案：每个方案包含章节标题（title）与 100-200 字的展开概要（summary），方案之间在冲突来源、推进方式、章末钩子上应有明显差异。
 只输出 JSON，不要输出任何其他文字。格式：
 {"options":[{"title":"章节标题","summary":"剧情展开概要"}]}`;
@@ -49,21 +82,14 @@ export interface ExpandContext {
 export async function expandChapterOutline(llm: LLMProvider, ctx: ExpandContext): Promise<ExpansionResult> {
   const { book, volume, chapter } = ctx;
   const lines = [
-    `【书契约】题材：${book.genre || '未填'}；基调：${book.tone || '未填'}；对读者的承诺：${book.promise || '未填'}`,
+    contractLine(book),
     `【卷纲】第${ctx.volumeOrdinal}卷《${volume.title}》概述：${volume.summary || '（无）'}`,
     `【本章】第${ctx.chapterOrdinal}章《${chapter.title}》（当前状态：${OUTLINE_STATUS_LABELS[chapter.status]}）\n当前章纲：${chapter.summary || '（空）'}`,
   ];
   if (ctx.hint) lines.push(`【作者要求】${ctx.hint}`);
 
-  const result = await llm.complete('outline', {
-    messages: [
-      { role: 'system', content: EXPAND_PROMPT },
-      { role: 'user', content: lines.join('\n') },
-    ],
-    temperature: 0.8,
-    maxTokens: STRUCTURED_MAX_TOKENS,
-  });
-  return { options: parseOptions(result.content), model: result.model };
+  const { content, model } = await completeOutline(llm, EXPAND_PROMPT, lines.join('\n'), 0.8);
+  return { options: parseOptions(content), model };
 }
 
 /** 方案解析共享核：宽松 JSON → 逐条清洗 → 有效数下限校验（章纲展开/卷方案/整卷铺排共用，防口径漂移） */
@@ -205,23 +231,17 @@ const AUTOFILL_PROMPT = `你是网文大纲编辑。给定书契约、本卷卷�
 export async function proposeChapterOutlines(llm: LLMProvider, ctx: ChapterOutlineAutofillContext): Promise<ChapterOutlineDraftResult> {
   const { book, volume } = ctx;
   const lines = [
-    `【书契约】书名：${book.title || '未定'}；题材：${book.genre || '未填'}；基调：${book.tone || '未填'}；对读者的承诺：${book.promise || '未填'}`,
+    contractLine(book),
     `【本卷】《${volume.title}》概述：${volume.summary || '（无）'}`,
     ctx.priorVolumes.length > 0
       ? `【前卷概要】${ctx.priorVolumes.map((v, i) => `第${i + 1}卷《${v.title}》约${v.chapterCount}章：${v.summary || '（无）'}`).join('；')}`
       : '【前卷概要】无，这是本书第一卷',
   ];
-  if (ctx.skeletonText) lines.push(`【参照书骨骼】${ctx.skeletonText}`);
+  const skeleton = skeletonLine(ctx.skeletonText);
+  if (skeleton) lines.push(skeleton);
 
-  const result = await llm.complete('outline', {
-    messages: [
-      { role: 'system', content: AUTOFILL_PROMPT },
-      { role: 'user', content: lines.join('\n') },
-    ],
-    temperature: 0.7,
-    maxTokens: STRUCTURED_MAX_TOKENS,
-  });
-  return { chapters: parseChapterOutlineDrafts(result.content), model: result.model };
+  const { content, model } = await completeOutline(llm, AUTOFILL_PROMPT, lines.join('\n'), 0.7);
+  return { chapters: parseChapterOutlineDrafts(content), model };
 }
 
 /** 解析章纲草案：数量按卷纲自定（≥5 有效否则失败，上限 60 截断）；复用章纲展开的字段清洗 */
