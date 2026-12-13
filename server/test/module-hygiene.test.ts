@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 // ESM 卫生检查（#160）：生产 tsx 以纯 ESM 运行（package.json type: module），
@@ -8,15 +8,16 @@ import { describe, expect, it } from 'vitest';
 // 唯一合法形态是 createRequire（显式 ESM 兼容桥）。
 describe('ESM 卫生：server/src 无裸 require 调用（#160）', () => {
   it('src 下所有 .ts 文件不含 require( 调用', () => {
-    const srcRoot = join(__dirname, '..', 'src');
+    const srcRoot = fileURLToPath(new URL('../src', import.meta.url));
     const offenders: string[] = [];
 
     const walk = (dir: string): void => {
-      for (const name of readdirSync(dir)) {
-        const p = join(dir, name);
-        if (statSync(p).isDirectory()) {
+      // withFileTypes：不跟随符号链接，与 architecture.test.ts 的目录遍历口径一致
+      for (const dirent of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, dirent.name);
+        if (dirent.isDirectory()) {
           walk(p);
-        } else if (name.endsWith('.ts')) {
+        } else if (dirent.name.endsWith('.ts')) {
           const lines = readFileSync(p, 'utf-8').split('\n');
           lines.forEach((line, i) => {
             if (/\brequire\s*\(/.test(line) && !/createRequire/.test(line)) {
