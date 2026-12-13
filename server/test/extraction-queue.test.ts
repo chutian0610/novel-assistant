@@ -462,3 +462,47 @@ it('拒绝条目后不再出现在待确认队列；重复处理已归档条目�
   expect((await env.request.patch(`/api/extractions/${item.id}`, { title: 'x' })).status).toBe(409);
   expect((await env.request.post(`/api/extractions/999/accept`, { resolution: 'skip' })).status).toBe(404);
 });
+
+it('批量通过：无冲突条目全部入库带溯源，重名条目跳过保持 pending（#128）', async () => {
+  const env = createTestApp();
+  await configureRoute(env.request, 'extract');
+  const reference = await seedReference(env.request, [{ title: '第一章 北境', content: '北境的雪。' }], '《参考书乙》');
+  env.llm.script.respondSequence = { extract: [extractResult(CHAPTER_1_ITEMS)] };
+  await runExtractTask(env.request, reference.id);
+
+  // 预置与「玄天宗」同类型同名的全局素材 → 批量时该条目应被跳过
+  await seedMaterial(env.request, { type: 'setting', title: '玄天宗' });
+
+  const bulk = await env.request.post(`/api/references/${reference.id}/extractions/accept-all`, {});
+  expect(bulk.status).toBe(200);
+  expect(bulk.body.accepted).toBe(2);
+  expect(bulk.body.conflicts).toEqual([{ id: expect.any(Number), title: '玄天宗' }]);
+  // 测试环境未配置 embed 路由：两条入库素材同步均失败但只计数，不阻塞
+  expect(bulk.body.embedFailed).toBe(2);
+
+  // 入库素材溯源与单条 accept 同口径
+  const materials = await env.request.get('/api/materials?type=trope');
+  expect(materials.body.total).toBe(1);
+  expect(materials.body.items[0]).toMatchObject({
+    title: '灭门开局',
+    source: { kind: 'reference', book: '《参考书乙》', chapter: '第一章 北境' },
+  });
+
+  // 冲突条目保持 pending，队列剩 1 条；再次批量通过 accepted=0
+  const pending = await extractQueue(env.request, reference.id, 'pending');
+  expect(pending.total).toBe(1);
+  expect(pending.items[0]).toMatchObject({ title: '玄天宗', status: 'pending' });
+  const second = await env.request.post(`/api/references/${reference.id}/extractions/accept-all`, {});
+  expect(second.body.accepted).toBe(0);
+  expect(second.body.conflicts).toHaveLength(1);
+});
+
+it('批量通过边界：未知参考书 404；空队列 accepted=0', async () => {
+  const env = createTestApp();
+  expect((await env.request.post('/api/references/999/extractions/accept-all', {})).status).toBe(404);
+
+  const reference = await seedReference(env.request, [{ title: '第一章 甲', content: '甲。' }]);
+  const empty = await env.request.post(`/api/references/${reference.id}/extractions/accept-all`, {});
+  expect(empty.status).toBe(200);
+  expect(empty.body).toMatchObject({ accepted: 0, conflicts: [], embedFailed: 0 });
+});

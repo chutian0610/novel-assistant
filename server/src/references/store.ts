@@ -1,5 +1,5 @@
 import type { DB } from '../db/open';
-import type { MaterialFieldPatch, MaterialPayload, MaterialType } from '../materials/store';
+import { createMaterial, type MaterialFieldPatch, type MaterialPayload, type MaterialSource, type MaterialType } from '../materials/store';
 
 export type ReferenceFormat = 'txt' | 'epub';
 export type ExtractionStatus = 'pending' | 'accepted' | 'rejected';
@@ -330,6 +330,47 @@ export function archiveExtractionItem(
   });
   const archived = run();
   return archived === null ? null : getExtractionItem(db, id);
+}
+
+export interface BulkAcceptOutcome {
+  accepted: number;
+  /** 重名冲突未入库的条目（保持 pending，留给人工逐条裁决 new/merge/skip；title 与已有素材同名） */
+  conflicts: { id: number; title: string }[];
+  /** 本次新建素材 id（API 层据此事后同步向量索引） */
+  materialIds: number[];
+}
+
+/** 按 new 口径入库单条（单条 accept 与批量通过共用，#128 审查收敛）：溯源章名、payload 透传、归档，返回素材 id。
+ * patch 可覆盖标题/正文/payload（单条确认时的人工编辑；批量无 patch 走原值）。 */
+export function acceptItemAsNew(db: DB, item: ExtractionItemRecord, patch?: MaterialFieldPatch): number {
+  const title = patch?.title ?? item.title;
+  const content = patch?.content ?? item.content;
+  const payload = { ...item.payload, ...patch?.payload };
+  const chapterLabel = item.sourceSkeleton ? `仿写自《${item.sourceSkeleton.title}》` : item.chapterTitle;
+  const source: MaterialSource = { kind: 'reference', book: getReferenceTitle(db, item.referenceId) ?? '', chapter: chapterLabel };
+  const created = createMaterial(db, { type: item.type, title, content, payload, tags: [], source });
+  archiveExtractionItem(db, item.id, 'accepted', 'new', created.id);
+  return created.id;
+}
+
+/** 批量确认入库（issue #128）：单事务处理该参考书全部 pending 条目，经 acceptItemAsNew 与单条口径共用。
+ * 与全局库同类型同名的条目跳过（含同批先入库产生的重名），交人工逐条处理；embed 同步在 API 层事务外做。 */
+export function bulkAcceptExtractionItems(db: DB, referenceId: number): BulkAcceptOutcome {
+  const run = db.transaction((): BulkAcceptOutcome => {
+    const outcome: BulkAcceptOutcome = { accepted: 0, conflicts: [], materialIds: [] };
+    const items = listExtractionItems(db, referenceId, 'pending').items;
+    for (const item of items) {
+      const conflict = findConflictMaterial(db, item.type, item.title);
+      if (conflict) {
+        outcome.conflicts.push({ id: item.id, title: item.title });
+        continue;
+      }
+      outcome.materialIds.push(acceptItemAsNew(db, item));
+      outcome.accepted += 1;
+    }
+    return outcome;
+  });
+  return run();
 }
 
 // ---------- 内部 ----------
