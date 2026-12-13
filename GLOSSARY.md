@@ -5,8 +5,12 @@
 ## Language
 
 **开发库**：
-`npm run dev` / `npm start` 的默认 SQLite 库（`data/dev.sqlite`）——干净起点（演示/截图/排障基准），日常不装真实数据。
-_Avoid_: 主库、生产库
+`npm run dev` 的默认 SQLite 库（`data/dev.sqlite`）——干净起点（演示/截图/排障基准），日常不装真实数据。
+_Avoid_: 主库、默认库
+
+**生产库**：
+`npm start` / `npm run serve:start`（生产启动，`NOVEL_ENV=production`）的默认 SQLite 库（`~/.novel-assistant/data.sqlite`，#110）——正式使用的数据资产，与项目 checkout 分离；显式 `DB_PATH` 可覆盖。`npm run db:reset prod` 显式清理（不在 `all` 范围内）。
+_Avoid_: 主库、用户库
 
 **隔离实例**：
 `npm run dev:isolated` 起的手动环境（后端 :8801 + 前端 :5175），使用**隔离库**——验收、试验、长跑实验的事实上的主力开发环境。
