@@ -5,6 +5,11 @@ import { api, errorMessage } from '../api';
 import BookNav from '../components/BookNav.vue';
 import { useBatchRun } from '../composables/useBatchRun';
 import { useDirtyGuard } from '../composables/useDirtyGuard';
+import ConfirmDialog from '../components/ConfirmDialog.vue';
+import { useConfirm } from '../composables/useModal';
+
+// D8 #74（F19）：原生 confirm/alert 换异步确认对话框
+const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = useConfirm();
 import type {
   Book,
   Chapter,
@@ -192,7 +197,16 @@ async function revert(snapshotId: number) {
   if (detail.value === null) return;
   const snapshot = detail.value.snapshots.find((item) => item.id === snapshotId);
   const dirtyNote = editorDirty.value ? '未保存的修改将被丢弃。' : '';
-  if (!window.confirm(`回退到「${snapshot ? SNAPSHOT_SOURCE_LABELS[snapshot.source] : '快照'}」（${formatTime(snapshot?.createdAt ?? '')}）？当前正文会成为一条新快照。${dirtyNote}`)) return;
+  if (
+    !(await confirmAction({
+      title: '回退快照',
+      message: `回退到「${snapshot ? SNAPSHOT_SOURCE_LABELS[snapshot.source] : '快照'}」（${formatTime(snapshot?.createdAt ?? '')}）？当前正文会成为一条新快照。${dirtyNote}`,
+      danger: true,
+      confirmText: '回退',
+    }))
+  ) {
+    return;
+  }
   discardDirty();
   actionError.value = null;
   try {
@@ -456,5 +470,15 @@ onMounted(load);
         </div>
       </div>
     </div>
+  <ConfirmDialog
+    :open="confirmState !== null"
+    :title="confirmState?.title ?? ''"
+    :message="confirmState?.message ?? ''"
+    :danger="confirmState?.danger"
+    :details="confirmState?.details"
+    :confirm-text="confirmState?.confirmText"
+    @confirm="settleConfirm(true)"
+    @cancel="settleConfirm(false)"
+  />
   </div>
 </template>

@@ -3,6 +3,11 @@ import { computed, reactive, ref } from 'vue';
 import { api, errorMessage } from '../api';
 import { MATERIAL_FIELDS } from '../materialSchema';
 import { MATERIAL_TYPE_LABELS, type ExtractionItem } from '../types';
+import ConfirmDialog from './ConfirmDialog.vue';
+import { useConfirm } from '../composables/useModal';
+
+// D8 #74（F19）：原生 confirm 换异步确认对话框
+const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = useConfirm();
 
 const props = defineProps<{ item: ExtractionItem }>();
 const emit = defineEmits<{ changed: []; removed: []; adapt: [] }>();
@@ -70,7 +75,7 @@ async function accept(resolution?: 'new' | 'merge' | 'skip') {
 }
 
 async function reject() {
-  if (!window.confirm('拒绝这条抽取结果？')) return;
+  if (!(await confirmAction({ title: '拒绝抽取', message: '拒绝这条抽取结果？拒绝后不再入库。', danger: true, confirmText: '拒绝' }))) return;
   busy.value = true;
   error.value = null;
   try {
@@ -138,5 +143,15 @@ async function reject() {
       <button class="btn btn-primary" type="button" @click="emit('adapt')">一键仿写：生成全新设定与角色</button>
       <span class="muted small">基于该骨骼的结构方法论产出原创设定卡，走确认队列入库。</span>
     </div>
+  <ConfirmDialog
+    :open="confirmState !== null"
+    :title="confirmState?.title ?? ''"
+    :message="confirmState?.message ?? ''"
+    :danger="confirmState?.danger"
+    :details="confirmState?.details"
+    :confirm-text="confirmState?.confirmText"
+    @confirm="settleConfirm(true)"
+    @cancel="settleConfirm(false)"
+  />
   </article>
 </template>

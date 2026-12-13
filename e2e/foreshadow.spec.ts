@@ -23,11 +23,9 @@ test('伏笔状态机：登记→推进（planted→progressing）→回收（�
   expect(pushed.status).toBe('progressing');
 
   // progressing 态：回收 → 终态确认框文案必须明确「不可再流转」
-  page.once('dialog', async (dialog) => {
-    expect(dialog.message()).toContain('不可再流转');
-    await dialog.accept();
-  });
   await card.getByRole('button', { name: '回收' }).click();
+  await expect(page.getByText(/不可再流转/)).toBeVisible();
+  await page.getByRole('button', { name: '确认' }).last().click();
   await expect(page.getByText('已回收').first()).toBeVisible();
   const afterResolve = await (await ctx.get(`/api/books/${bookId}/facts/foreshadows`)).json();
   const resolvedItem = (afterResolve.items ?? afterResolve).find((f: { title: string }) => f.title === 'e2e测试伏笔');
@@ -46,8 +44,9 @@ test('伏笔放弃：终态确认框可 dismiss 反悔，状态不变', async ({
 
   await page.goto(`/#/books/${bookId}/facts`);
   const card = page.locator('[class*=card], [class*=item], [class*=row]').filter({ hasText: 'e2e反悔伏笔' }).first();
-  page.once('dialog', (dialog) => dialog.dismiss());
   await card.getByRole('button', { name: '放弃' }).click();
+  await expect(page.getByText(/不可再流转/)).toBeVisible();
+  await page.getByRole('button', { name: '取消' }).last().click();
   // dismiss 后状态不变（仍 planted，按钮还在）
   await expect(card.getByRole('button', { name: '放弃' })).toBeVisible();
   const after = await (await ctx.get(`/api/books/${bookId}/facts/foreshadows`)).json();

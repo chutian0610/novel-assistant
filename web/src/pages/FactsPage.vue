@@ -15,6 +15,11 @@ import type {
 import { CHARACTER_STATE_CATEGORY_LABELS, FORESHADOW_STATUS_LABELS } from '../types';
 import CharacterGraph from '../components/CharacterGraph.vue';
 import FactEditor, { type FactFormValue, type FactKind } from '../components/FactEditor.vue';
+import ConfirmDialog from '../components/ConfirmDialog.vue';
+import { useConfirm } from '../composables/useModal';
+
+// D8 #74（F19）：原生 confirm 换异步确认对话框
+const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = useConfirm();
 
 const route = useRoute();
 const bookId = computed(() => Number(route.params.id));
@@ -135,7 +140,7 @@ async function saveEditor(value: FactFormValue) {
 }
 
 async function removeFact(kind: FactKind, id: number, label: string) {
-  if (!window.confirm(`删除${label}（#${id}）？`)) return;
+  if (!(await confirmAction({ title: `删除${label}`, message: `删除${label}（#${id}）？不可恢复。`, danger: true, confirmText: '删除' }))) return;
   actionError.value = null;
   try {
     await api.delete(`/api/books/${bookId.value}/${FACT_PATHS[kind]}/${id}`);
@@ -147,7 +152,7 @@ async function removeFact(kind: FactKind, id: number, label: string) {
 
 /** 伏笔状态流转：回收/放弃为终态，需确认 */
 async function transitionForeshadow(item: ForeshadowView, to: ForeshadowStatus) {
-  if ((to === 'resolved' || to === 'abandoned') && !window.confirm(`「${item.title}」将进入终态「${FORESHADOW_STATUS_LABELS[to]}」，不可再流转，确认？`)) return;
+  if ((to === 'resolved' || to === 'abandoned') && !(await confirmAction({ title: `转入终态「${FORESHADOW_STATUS_LABELS[to]}」`, message: `「${item.title}」将进入终态「${FORESHADOW_STATUS_LABELS[to]}」，不可再流转，确认？`, danger: true, confirmText: '确认' }))) return;
   actionError.value = null;
   transitioning.value = item.id;
   try {
@@ -326,5 +331,15 @@ onMounted(load);
       @saved="saveEditor"
       @cancel="editor = null"
     />
+  <ConfirmDialog
+    :open="confirmState !== null"
+    :title="confirmState?.title ?? ''"
+    :message="confirmState?.message ?? ''"
+    :danger="confirmState?.danger"
+    :details="confirmState?.details"
+    :confirm-text="confirmState?.confirmText"
+    @confirm="settleConfirm(true)"
+    @cancel="settleConfirm(false)"
+  />
   </div>
 </template>

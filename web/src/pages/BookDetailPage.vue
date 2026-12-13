@@ -8,6 +8,11 @@ import BookEditor from '../components/BookEditor.vue';
 import MaterialPicker from '../components/MaterialPicker.vue';
 import OverrideEditor from '../components/OverrideEditor.vue';
 import BookMaterialCard from '../components/BookMaterialCard.vue';
+import ConfirmDialog from '../components/ConfirmDialog.vue';
+import { useConfirm } from '../composables/useModal';
+
+// D8 #74（F19）：原生 confirm 换异步确认对话框
+const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = useConfirm();
 
 const route = useRoute();
 const bookId = computed(() => Number(route.params.id));
@@ -94,7 +99,7 @@ async function exportBook(format: 'txt' | 'markdown') {
 }
 
 async function removeReference(item: BookMaterialItem) {
-  if (!window.confirm(`移除「${item.effective.title}」的书内引用？全局素材库不受影响。`)) return;
+  if (!(await confirmAction({ title: '移除书内引用', message: `移除「${item.effective.title}」的书内引用？全局素材库不受影响。`, confirmText: '移除' }))) return;
   actionError.value = null;
   try {
     await api.delete(`/api/books/${bookId.value}/materials/${item.materialId}`);
@@ -190,5 +195,15 @@ onMounted(load);
       @saved="overriding = null; load()"
       @cancel="overriding = null"
     />
+  <ConfirmDialog
+    :open="confirmState !== null"
+    :title="confirmState?.title ?? ''"
+    :message="confirmState?.message ?? ''"
+    :danger="confirmState?.danger"
+    :details="confirmState?.details"
+    :confirm-text="confirmState?.confirmText"
+    @confirm="settleConfirm(true)"
+    @cancel="settleConfirm(false)"
+  />
   </div>
 </template>

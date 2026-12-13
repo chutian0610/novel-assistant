@@ -7,6 +7,11 @@ import type { Book, ChapterOutline, OutlineStatus, OutlineTree, Volume } from '.
 import { OUTLINE_STATUS_LABELS } from '../types';
 import OutlineEditor from '../components/OutlineEditor.vue';
 import ExpansionPicker from '../components/ExpansionPicker.vue';
+import ConfirmDialog from '../components/ConfirmDialog.vue';
+import { useConfirm } from '../composables/useModal';
+
+// D8 #74（F19）：原生 confirm 换异步确认对话框
+const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = useConfirm();
 
 const route = useRoute();
 const bookId = computed(() => Number(route.params.id));
@@ -119,8 +124,8 @@ async function saveEditor(value: { title: string; summary: string }) {
 
 /** 状态流转：草稿→已批准→锁定；锁定后仅可显式解锁。锁定/解锁是显式操作，需确认 */
 async function transition(chapter: ChapterOutline, to: OutlineStatus) {
-  if (to === 'locked' && !window.confirm(`锁定「${chapter.title}」？锁定的章纲不可再被编辑或删除，解锁需显式操作。`)) return;
-  if (to === 'approved' && chapter.status === 'locked' && !window.confirm(`解锁「${chapter.title}」？解锁后回到已批准态，可继续编辑。`)) return;
+  if (to === 'locked' && !(await confirmAction({ title: '锁定章纲', message: `锁定「${chapter.title}」？锁定的章纲不可再被编辑或删除，解锁需显式操作。`, confirmText: '锁定' }))) return;
+  if (to === 'approved' && chapter.status === 'locked' && !(await confirmAction({ title: '解锁章纲', message: `解锁「${chapter.title}」？解锁后回到已批准态，可继续编辑。`, confirmText: '解锁' }))) return;
 
   actionError.value = null;
   transitioning.value = chapter.id;
@@ -135,7 +140,7 @@ async function transition(chapter: ChapterOutline, to: OutlineStatus) {
 }
 
 async function removeVolume(volume: Volume) {
-  if (!window.confirm(`删除卷纲「${volume.title}」？其下全部章纲将一并删除（含锁定章纲时会被拒绝）。`)) return;
+  if (!(await confirmAction({ title: '删除卷纲', message: `删除卷纲「${volume.title}」？其下全部章纲将一并删除（含锁定章纲时会被拒绝）。`, danger: true, confirmText: '删除' }))) return;
   actionError.value = null;
   try {
     await api.delete(`/api/books/${bookId.value}/outlines/volumes/${volume.id}`);
@@ -146,7 +151,7 @@ async function removeVolume(volume: Volume) {
 }
 
 async function removeChapter(chapter: ChapterOutline) {
-  if (!window.confirm(`删除章纲「${chapter.title}」？`)) return;
+  if (!(await confirmAction({ title: '删除章纲', message: `删除章纲「${chapter.title}」？`, danger: true, confirmText: '删除' }))) return;
   actionError.value = null;
   try {
     await api.delete(`/api/books/${bookId.value}/outlines/chapters/${chapter.id}`);
@@ -284,5 +289,15 @@ onMounted(load);
       @applied="expanding = null; load()"
       @cancel="expanding = null"
     />
+  <ConfirmDialog
+    :open="confirmState !== null"
+    :title="confirmState?.title ?? ''"
+    :message="confirmState?.message ?? ''"
+    :danger="confirmState?.danger"
+    :details="confirmState?.details"
+    :confirm-text="confirmState?.confirmText"
+    @confirm="settleConfirm(true)"
+    @cancel="settleConfirm(false)"
+  />
   </div>
 </template>

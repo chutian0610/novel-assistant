@@ -5,6 +5,11 @@ import { api, errorMessage } from '../api';
 import BookNav from '../components/BookNav.vue';
 import type { Suspension, SuspensionListResponse } from '../types';
 import { SUSPENSION_RESOLUTION_LABELS, SUSPENSION_SOURCE_LABELS } from '../types';
+import ConfirmDialog from '../components/ConfirmDialog.vue';
+import { useConfirm } from '../composables/useModal';
+
+// D8 #74（F19）：单条裁决确认与批量确认模态同体系
+const { state: confirmState, confirm: confirmAction, settle: settleConfirm } = useConfirm();
 
 const route = useRoute();
 const bookId = computed(() => Number(route.params.id));
@@ -132,7 +137,7 @@ function detailSentences(item: Suspension): string[] {
 
 async function act(item: Suspension, action: 'rewrite' | 'ignore' | 'fact') {
   if (actingId.value !== null) return;
-  if (action !== 'rewrite' && !window.confirm(`确认${action === 'ignore' ? '忽略放行' : '按修正事实处理'}「${item.title}」？全部挂起项处理完后该章会自动提交。`)) return;
+  if (action !== 'rewrite' && !(await confirmAction({ title: action === 'ignore' ? '忽略放行' : '修正事实', message: `确认${action === 'ignore' ? '忽略放行' : '按修正事实处理'}「${item.title}」？全部挂起项处理完后该章会自动提交。`, danger: action === 'ignore', confirmText: '确认' }))) return;
   actingId.value = item.id;
   actionError.value = null;
   lastAction.value = null;
@@ -318,5 +323,15 @@ onMounted(load);
         </div>
       </div>
     </template>
+  <ConfirmDialog
+    :open="confirmState !== null"
+    :title="confirmState?.title ?? ''"
+    :message="confirmState?.message ?? ''"
+    :danger="confirmState?.danger"
+    :details="confirmState?.details"
+    :confirm-text="confirmState?.confirmText"
+    @confirm="settleConfirm(true)"
+    @cancel="settleConfirm(false)"
+  />
   </div>
 </template>

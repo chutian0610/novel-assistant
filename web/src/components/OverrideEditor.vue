@@ -1,8 +1,14 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { onMounted, computed, reactive, ref } from 'vue';
 import { api, errorMessage } from '../api';
 import { MATERIAL_FIELDS } from '../materialSchema';
 import { MATERIAL_TYPE_LABELS, type BookMaterialItem } from '../types';
+import { useModal } from '../composables/useModal';
+
+// D8 #74（F32）：Esc 关闭 + 初始焦点 + Tab 圈禁（组件由父级 v-if 控制，挂载即打开）
+const panel = ref<HTMLElement | null>(null);
+const { focusInitial } = useModal(ref(true), panel, () => emit('cancel'));
+onMounted(focusInitial);
 
 const props = defineProps<{ bookId: number; item: BookMaterialItem }>();
 const emit = defineEmits<{ saved: []; cancel: [] }>();
@@ -66,7 +72,7 @@ async function submit() {
 
 <template>
   <div class="modal-overlay" @click.self="emit('cancel')">
-    <div class="modal-panel">
+    <div ref="panel" class="modal-panel">
       <div class="panel-head">
         <h3>书内覆写：{{ MATERIAL_TYPE_LABELS[material.type] }}「{{ material.title }}」</h3>
         <button class="btn btn-ghost" type="button" @click="emit('cancel')">关闭</button>

@@ -2,6 +2,12 @@
 import { onMounted, reactive, ref } from 'vue';
 import { api, errorMessage } from '../api';
 import { MATERIAL_TYPE_LABELS, type Material, type MaterialListResponse } from '../types';
+import { useModal } from '../composables/useModal';
+
+// D8 #74（F32）：Esc 关闭 + 初始焦点 + Tab 圈禁（组件由父级 v-if 控制，挂载即打开）
+const panel = ref<HTMLElement | null>(null);
+const { focusInitial } = useModal(ref(true), panel, () => emit('close'));
+onMounted(focusInitial);
 
 const props = defineProps<{ excludedIds: number[] }>();
 const emit = defineEmits<{ add: [material: Material]; close: [] }>();

@@ -50,11 +50,9 @@ test('供应商 CRUD：新建→路由下拉出现→删除（确认框）→消
   await page.keyboard.press('Escape');
 
   // 删除：确认框对象名必须为目标供应商
-  page.once('dialog', (dialog) => {
-    expect(dialog.message()).toContain(NAME);
-    dialog.accept();
-  });
   await card.getByRole('button', { name: '删除' }).click();
+  await expect(page.locator('.modal-panel').getByText(`确定删除供应商「${NAME}」？`)).toBeVisible();
+  await page.getByRole('button', { name: '删除' }).last().click();
   await expect(page.locator('li.provider-card').filter({ hasText: NAME })).toHaveCount(0);
   const after = await (await ctx.get('/api/settings/providers')).json();
   const afterNames = (Array.isArray(after) ? after : after.items ?? after.providers ?? []).map((p: { name: string }) => p.name);

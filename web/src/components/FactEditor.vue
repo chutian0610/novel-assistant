@@ -1,6 +1,12 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { onMounted, computed, reactive, ref } from 'vue';
 import { CHARACTER_STATE_CATEGORY_LABELS, type CharacterStateCategory } from '../types';
+import { useModal } from '../composables/useModal';
+
+// D8 #74（F32）：Esc 关闭 + 初始焦点 + Tab 圈禁（组件由父级 v-if 控制，挂载即打开）
+const panel = ref<HTMLElement | null>(null);
+const { focusInitial } = useModal(ref(true), panel, () => emit('cancel'));
+onMounted(focusInitial);
 
 /** 事实四表共用的编辑模态：按 kind 切换字段组；API 调用与错误状态由父组件管理 */
 export type FactKind = 'character' | 'relation' | 'timeline' | 'foreshadow';
@@ -112,7 +118,7 @@ function fail(message: string) {
 
 <template>
   <div class="modal-overlay" @click.self="emit('cancel')">
-    <div class="modal-panel">
+    <div ref="panel" class="modal-panel">
       <div class="panel-head">
         <h3>{{ heading }}</h3>
         <button class="btn btn-ghost" type="button" @click="emit('cancel')">关闭</button>
