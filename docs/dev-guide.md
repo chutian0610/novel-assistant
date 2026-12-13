@@ -132,7 +132,7 @@ const llm = new FakeLLM({
 | `STRUCTURED_MAX_TOKENS` | `32768` | 结构化任务（outline/extract/verify/analyze/fix）的输出预算，同理需容纳思考段 |
 
 - 开发：`npm run dev`（后端 tsx watch :8788 + vite :5173，浏览器开 5173）——干净起点（演示/截图/排障基准）；日常开发与实验走隔离实例（见下），默认开发库平时不落真实数据。
-- 生产：`npm start`（构建 web + 单进程托管 :8788）。
+- 生产：`npm start`（构建 web + 单进程托管 :8788，前台）。后台化管理：`npm run serve:start / serve:stop / serve:status`（setsid 脱离会话、日志 data/serve.log、启动后健康检查轮询，PORT 可环境变量覆盖）。
 - 端口冲突：后端 `PORT=xxxx npm run dev`，同时给 vite 设 `BACKEND_ORIGIN=http://localhost:xxxx`。
 - LLM 配置不走环境变量：在设置页（`/api/settings/*`）配置供应商与任务路由，运行时切换即时生效。
 - 隔离实例（事实上的主力开发环境：验收/试验/长跑实验，不碰开发库）：`npm run dev:isolated`——后端 `:8801` + 独立库 `data/local.sqlite` + 前端 `:5175`。健康检查：`curl http://localhost:8801/health`。

@@ -25,7 +25,8 @@ npm run dev        # 一条命令同时启动后端(:8788)与前端(:5173)
 生产模式（单进程托管前端构建产物）：
 
 ```bash
-npm start          # 构建 web + 启动服务，访问 http://localhost:8788
+npm start          # 构建 web + 前台启动服务，访问 http://localhost:8788
+npm run serve:start / serve:stop / serve:status  # 生产实例后台化启停（日志 data/serve.log）
 ```
 
 ## 测试
@@ -75,7 +76,8 @@ data/                # 运行时 SQLite 数据（gitignore，不入仓库）
 | 命令 | 说明 |
 | --- | --- |
 | `npm run dev` | 开发模式（后端 tsx watch + 前端 vite，/api 代理） |
-| `npm start` | 生产模式（构建前端 + 单进程托管） |
+| `npm start` | 生产模式（构建前端 + 单进程托管，前台） |
+| `npm run serve:start` 等 | 生产实例后台化启停与状态（#108） |
 | `npm test` / `npm run test:watch` | 后端测试 |
 | `npm run typecheck` | 全仓类型检查 |
 
