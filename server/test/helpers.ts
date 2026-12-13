@@ -435,3 +435,25 @@ export async function waitSettled(env: TestEnv, bookId: number) {
     summary: row.summary ? JSON.parse(row.summary) : null,
   };
 }
+
+/** 发起拆书任务并轮询到终态（#124 后台化）：替代旧同步 POST /extract 语义，返回终态 run（summary 已解析） */
+export type ExtractRunView = { id: number; status: string; summary: { processedChapters: number; failedChapters: { chapterId: number; chapterTitle: string; error: string }[]; stoppedReason: string; errorMessage: string | null } | null };
+
+/** 只轮询不发起：等当前最新任务收尾（已发起任务的收尾等待用，避免二次创建任务） */
+export async function waitExtractRunSettled(request: TestEnv['request'], referenceId: number, timeoutMs = 5000): Promise<ExtractRunView> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const poll = await request.get(`/api/references/${referenceId}/extract-run`);
+    const run = poll.body.run;
+    if (run && run.status !== 'running' && run.status !== 'stopping') return run;
+    if (Date.now() > deadline) throw new Error(`拆书任务未在 ${timeoutMs}ms 内收尾：${run ? run.status : '无任务'}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+/** 发起拆书任务并等待终态（#124）：替代旧同步 POST /extract 语义 */
+export async function runExtractTask(request: TestEnv['request'], referenceId: number, timeoutMs = 5000): Promise<ExtractRunView> {
+  const res = await request.post(`/api/references/${referenceId}/extract`, {});
+  if (res.status !== 202) throw new Error(`发起拆书任务失败：${res.status} ${JSON.stringify(res.body)}`);
+  return waitExtractRunSettled(request, referenceId, timeoutMs);
+}

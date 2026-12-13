@@ -1,6 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
-import { adaptBookSkeleton, extractBookSkeleton, ExtractionParseError, runExtraction, type BookSkeletonDraft } from '../references/extract';
+import { adaptBookSkeleton, extractBookSkeleton, ExtractionParseError, type BookSkeletonDraft } from '../references/extract';
 import {
   compileTitlePattern,
   decodeReferenceText,
@@ -20,16 +20,21 @@ import {
   getReferenceTitle,
   hasPendingBookSkeleton,
   insertExtractionItems,
-  isExtracting,
   listChapterEntries,
   listExtractionItems,
   listReferences,
-  markExtracting,
-  clearExtracting,
   updateExtractionItem,
   createReference,
   type ExtractionStatus,
 } from '../references/store';
+import {
+  getActiveTask as getActiveExtractTask,
+  getLatestTask as getLatestExtractTask,
+  requestStop as requestStopExtract,
+  settleIfOrphan as settleIfExtractOrphan,
+  startExtractTask,
+  type ExtractTaskSummary,
+} from '../references/extract-runner';
 import { syncMaterialEmbedding } from '../embeddings/store';
 import { createMaterial, getMaterial, updateMaterial, type MaterialSource } from '../materials/store';
 import { resolveRoute } from '../llm/resolver';
@@ -169,29 +174,43 @@ export function referencesRoutes(deps: { db: DB; llm: LLMProvider }) {
 
   // ---------- 逐章抽取（断点续跑） ----------
 
+  // 发起拆书任务（#124 后台化）：202 立即返回任务 id，worker 进程内循环抽取（页面离开不中断）。
+  // 旧语义（前端循环逐批 POST，runExtraction 同步返回）自本版起废弃。
   app.post('/references/:id/extract', async (c) => {
     const referenceId = parseId(c.req.param('id'));
     if (!getReference(db, referenceId)) throw new HttpError(404, `参考书 ${c.req.param('id')} 不存在`);
-    const { chapterIds, limit } = parseBody(
-      z
-        .object({
-          chapterIds: z.array(z.number().int().positive()).max(500).optional(),
-          limit: z.number().int().min(1).max(20).optional(),
-        })
-        .strict(),
-      await readJson(c)
-    );
-    // 同书并发守卫（#120）：浏览器循环可能开在多个标签页，双跑会重复消费同一批 pending 章节。
-    // check 与 mark 之间不得有 await（TOCTOU：body 解析已提前，此段同步，并发双请求只有其一能过闸）
-    if (isExtracting(referenceId)) throw new HttpError(409, '该参考书正在抽取中，请勿重复发起');
-    markExtracting(referenceId);
-    try {
-      return c.json(await runExtraction(db, llm, referenceId, { chapterIds, limit }));
-    } catch (cause) {
-      throw mapExtractionError(cause);
-    } finally {
-      clearExtracting(referenceId);
-    }
+    // 同书并发守卫：活跃任务（running/stopping）唯一由部分唯一索引硬保证，
+    // 此处预检给友好 409；并发窗口的约束违反由 createTask 抛错兜底
+    if (getActiveExtractTask(db, referenceId)) throw new HttpError(409, '该参考书正在抽取中，请勿重复发起');
+    await readJson(c).catch(() => ({})); // 兼容旧前端可能携带的 body（已废弃不解析）
+    const runId = startExtractTask(db, llm, referenceId);
+    return c.json({ runId }, 202);
+  });
+
+  // 停止拆书任务（#124）：running → stopping，worker 在批界优雅停（当前批不发起，无半成品）
+  app.post('/references/:id/extract/stop', (c) => {
+    const referenceId = parseId(c.req.param('id'));
+    const row = requestStopExtract(db, referenceId);
+    if (!row) throw new HttpError(409, '该参考书没有进行中的抽取任务');
+    return c.json({ runId: row.id, status: row.status });
+  });
+
+  // 任务轮询端点（#124）：活跃任务优先，否则最近一次（终态汇总卡数据源）；orphan 惰性收口
+  app.get('/references/:id/extract-run', (c) => {
+    const referenceId = parseId(c.req.param('id'));
+    const row = getLatestExtractTask(db, referenceId);
+    if (!row) return c.json({ run: null });
+    const status = settleIfExtractOrphan(db, row);
+    return c.json({
+      run: {
+        id: row.id,
+        status,
+        stopMessage: row.stop_message,
+        summary: row.summary ? (JSON.parse(row.summary) as ExtractTaskSummary) : null,
+        createdAt: row.created_at,
+        finishedAt: row.finished_at,
+      },
+    });
   });
 
   // ---------- 全书骨骼提取与一键仿写（T5） ----------

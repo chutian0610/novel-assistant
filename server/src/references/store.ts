@@ -13,7 +13,7 @@ export interface ReferenceRecord {
   /** 已完成 LLM 抽取的章节数（分章落盘后逐章抽取，可断点续跑） */
   extractedCount: number;
   pendingItemCount: number;
-  /** 是否有该书的 extract 请求正在处理（内存态，重启即清——循环随浏览器断，语义正确） */
+  /** 是否有该书的活跃拆书任务（running/stopping，runs 表权威状态，#124 后台化） */
   extracting: boolean;
   createdAt: string;
   updatedAt: string;
@@ -71,6 +71,7 @@ interface ReferenceRow {
   chapter_count: number;
   extracted_count: number;
   pending_item_count: number;
+  extracting: number;
   created_at: string;
   updated_at: string;
 }
@@ -109,26 +110,13 @@ const REFERENCE_SELECT = `
   SELECT b.*,
     (SELECT COUNT(*) FROM reference_chapters c WHERE c.reference_id = b.id) AS chapter_count,
     (SELECT COUNT(*) FROM reference_chapters c WHERE c.reference_id = b.id AND c.extract_status = 'done') AS extracted_count,
-    (SELECT COUNT(*) FROM extraction_items e WHERE e.reference_id = b.id AND e.status = 'pending') AS pending_item_count
+    (SELECT COUNT(*) FROM extraction_items e WHERE e.reference_id = b.id AND e.status = 'pending') AS pending_item_count,
+    EXISTS (SELECT 1 FROM reference_extract_runs r WHERE r.reference_id = b.id AND r.status IN ('running', 'stopping')) AS extracting
   FROM reference_books b`;
 
-// ---------- 拆书运行状态（#120，内存态不落库） ----------
-
-/** 正在处理 extract 请求的参考书。拆书循环由浏览器前端驱动，服务端只标记「有请求在处理」；
- * 重启即清空——标签页/进程断则循环死，确实不在抽；断点续跑信息已由章节 extract_status 隐含 */
-const extractingRuns = new Set<number>();
-
-export function markExtracting(referenceId: number): void {
-  extractingRuns.add(referenceId);
-}
-
-export function clearExtracting(referenceId: number): void {
-  extractingRuns.delete(referenceId);
-}
-
-export function isExtracting(referenceId: number): boolean {
-  return extractingRuns.has(referenceId);
-}
+// ---------- 拆书任务（#124 后台化）----------
+// 任务生命周期在 extract-runner.ts（runs 表 + 进程内注册表）；此处仅通过 SQL 子查询投影
+// extracting 字段——权威数据源是 runs 表，内存标志已退役。
 
 function toReferenceRecord(row: ReferenceRow): ReferenceRecord {
   return {
@@ -138,7 +126,7 @@ function toReferenceRecord(row: ReferenceRow): ReferenceRecord {
     chapterCount: row.chapter_count,
     extractedCount: row.extracted_count,
     pendingItemCount: row.pending_item_count,
-    extracting: extractingRuns.has(row.id),
+    extracting: row.extracting === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { configureRoute, createTestApp, extractQueue, extractResult, seedMaterial, seedReference, type TestExtractionItem } from './helpers';
+import { configureRoute, createTestApp, extractQueue, extractResult, runExtractTask, seedMaterial, seedReference, type TestExtractionItem } from './helpers';
 
 const SKELETON_PAYLOAD = {
   pacingCurve: '黄金三章开局，随后放缓',
@@ -78,8 +78,7 @@ async function seedChapterEntries(env: ReturnType<typeof createTestApp>, referen
       ]),
     ],
   };
-  const run = await env.request.post(`/api/references/${referenceId}/extract`, { limit: 1 });
-  expect(run.status).toBe(200);
+  await runExtractTask(env.request, referenceId);
 }
 
 it('骨骼混合输入：已抽取章用条目、未抽取章用开头片段，scope 如实标注（#122）', async () => {
@@ -122,9 +121,8 @@ it('骨骼纯条目输入：全部章节抽取后 prompt 无开头片段、scope
       extractResult([{ type: 'trope', title: '游历遇险', content: '外出游历遭遇伏击。', payload: {} }]),
     ],
   };
-  const run = await env.request.post(`/api/references/${reference.id}/extract`, { limit: 5 });
-  expect(run.status).toBe(200);
-  expect(run.body.remaining).toBe(0);
+  const run = await runExtractTask(env.request, reference.id);
+  expect(run.summary?.stoppedReason).toBe('completed');
   env.llm.script.respondSequence = {
     extract: [extractResult([{ type: 'skeleton', title: '全书骨骼', content: '结构。', payload: SKELETON_PAYLOAD }])],
   };
@@ -164,11 +162,11 @@ it('条目优先占预算：条目挤压下片段预览按剩余缩减并如实�
     { title: '第一章 北境', content: '北境的雪原上。' },
     { title: '第二章 游历', content: 'B'.repeat(600) },
   ]);
-  // 巨型条目(约 2.3 万字符)直接挤爆默认 24k 预算 → 第二章 preview 缩到下限 120
+  // 巨型条目(约 2.5 万字符)直接挤爆默认 24k 预算 → 第二章 preview 缩到下限 120
   env.llm.script.respondSequence = {
     extract: [extractResult([{ type: 'trope', title: '灭门开局', content: '事'.repeat(25_000), payload: {} }])],
   };
-  expect((await env.request.post(`/api/references/${reference.id}/extract`, { limit: 1 })).status).toBe(200);
+  await runExtractTask(env.request, reference.id);
   env.llm.script.respondSequence = {
     extract: [extractResult([{ type: 'skeleton', title: '全书骨骼', content: '结构。', payload: SKELETON_PAYLOAD }])],
   };

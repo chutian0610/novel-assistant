@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
-import type { ExtractionItem, ExtractionListResponse, ExtractRunResult, ReferenceDetail, ReferenceListResponse } from '../types';
+import type { ExtractRunResponse, ExtractTaskSummary, ExtractionItem, ExtractionListResponse, ReferenceDetail, ReferenceListResponse } from '../types';
 import ExtractionCard from '../components/ExtractionCard.vue';
 
 const route = useRoute();
@@ -79,35 +79,63 @@ async function load() {
   }
 }
 
-/** 逐批抽取直到抽完或出现失败章；中断后已抽章已落盘，再次点击从剩余章节继续（断点续跑） */
+/** 发起拆书任务（#124 后台化）：POST 202 立即返回，worker 服务端循环抽取（页面离开不中断）。
+ * 本页 2s 轮询任务状态到终态：收尾刷新队列并显示汇总；失败章重发即续跑（已抽章不重抽） */
 async function extractAll() {
   extracting.value = true;
   extractMessage.value = null;
   actionError.value = null;
   try {
-    let guard = 0;
-    for (;;) {
-      guard += 1;
-      if (guard > 500) {
-        extractMessage.value = '抽取轮次过多，已中止，请再次点击继续。';
-        break;
-      }
-      const run = await api.post<ExtractRunResult>(`/api/references/${referenceId.value}/extract`, { limit: 5 });
-      await loadQueue();
-      if (run.failed.length > 0) {
-        extractMessage.value = `有 ${run.failed.length} 章抽取失败已暂停：${run.failed[0]!.error}（失败章节可再次点击重试）`;
-        break;
-      }
-      if (run.remaining === 0) {
-        extractMessage.value = '全部章节抽取完成，请在下方确认队列逐条处理。';
-        break;
-      }
+    await api.post(`/api/references/${referenceId.value}/extract`, {});
+    await pollExtractRun(); // 立即拉一次，随后定时轮询
+  } catch (cause) {
+    actionError.value = errorMessage(cause);
+    extracting.value = false;
+  }
+}
+
+/** 拆书任务状态轮询（发起页驱动；他处发起的进度由 #119 列表轮询的 extracting 字段跟上） */
+let runPollTimer: number | null = null;
+
+function stopRunPolling() {
+  if (runPollTimer !== null) {
+    clearInterval(runPollTimer);
+    runPollTimer = null;
+  }
+}
+
+function summaryText(summary: ExtractTaskSummary): string {
+  if (summary.stoppedReason === 'completed') return `全部章节抽取完成（${summary.processedChapters} 章），请在下方确认队列逐条处理。`;
+  if (summary.stoppedReason === 'stopped') return `已停止：本次新抽取 ${summary.processedChapters} 章，已抽章节已落盘，再次点击继续抽取剩余章节。`;
+  const first = summary.failedChapters[0];
+  if (summary.errorMessage) return `抽取任务失败：${summary.errorMessage}`;
+  return `有 ${summary.failedChapters.length} 章抽取失败已暂停${first ? `：${first.error}` : ''}（失败章节可再次点击重试）`;
+}
+
+async function pollExtractRun() {
+  stopRunPolling();
+  try {
+    const res = await api.get<ExtractRunResponse>(`/api/references/${referenceId.value}/extract-run`);
+    if (res.run && (res.run.status === 'running' || res.run.status === 'stopping')) {
+      runPollTimer = setInterval(() => void pollExtractRun(), 2000);
+      return;
     }
+    if (res.run?.summary) extractMessage.value = summaryText(res.run.summary);
+    await reloadQueue();
   } catch (cause) {
     actionError.value = errorMessage(cause);
   } finally {
     extracting.value = false;
-    await reloadQueue();
+  }
+}
+
+/** 停止拆书任务：running → stopping，worker 在批界优雅停（#124） */
+async function stopExtract() {
+  try {
+    await api.post(`/api/references/${referenceId.value}/extract/stop`, {});
+    extractMessage.value = '正在停止……当前批完成后收尾。';
+  } catch (cause) {
+    actionError.value = errorMessage(cause);
   }
 }
 
@@ -207,7 +235,10 @@ async function adaptSkeleton(item: ExtractionItem) {
 
 watch(referenceId, load);
 onMounted(load);
-onUnmounted(stopPolling);
+onUnmounted(() => {
+  stopPolling();
+  stopRunPolling();
+});
 </script>
 
 <template>
@@ -225,9 +256,18 @@ onUnmounted(stopPolling);
       <section class="panel">
         <div class="panel-head">
           <h2>章节抽取进度 <span v-if="reference.extracting" class="badge badge-ok">抽取中</span></h2>
-          <button class="btn btn-primary" type="button" :disabled="extracting || reference.extractedCount === reference.chapterCount" @click="extractAll">
-            {{ extracting ? '抽取中……' : reference.extractedCount === 0 ? '开始逐章抽取' : '继续抽取剩余章节' }}
-          </button>
+          <div class="material-actions">
+            <button
+              v-if="!reference.extracting"
+              class="btn btn-primary"
+              type="button"
+              :disabled="reference.extractedCount === reference.chapterCount"
+              @click="extractAll"
+            >
+              {{ reference.extractedCount === 0 ? '开始逐章抽取' : '继续抽取剩余章节' }}
+            </button>
+            <button v-else class="btn" type="button" @click="stopExtract">停止抽取</button>
+          </div>
         </div>
         <div class="progress-track">
           <div class="progress-fill" :style="{ width: `${progressPercent}%` }"></div>
