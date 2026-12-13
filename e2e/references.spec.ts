@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { test, expect } from '@playwright/test';
-import { api } from './helpers';
+import { api, E2E_DB_PATH } from './helpers';
+import { openDatabase } from '../server/src/db/open';
 
 /** 拆书上传：txt 预览分章 → 规则切换预览失效 → 全文兜底提示 → 确认上传（#116） */
 test('txt 上传：预览分章 → 确认上传 → 列表可见', async ({ page }) => {
@@ -59,4 +60,52 @@ test('epub 上传：无预览直接「上传并分章」', async ({ page }) => {
   await page.setInputFiles('input[type=file]', { name: 'e2e拆书.epub', mimeType: 'application/epub+zip', buffer: Buffer.from('不是 zip', 'utf-8') });
   await page.getByRole('button', { name: '上传并分章' }).click();
   await expect(page.locator('.error-text').first()).toContainText('无法解析 epub');
+});
+
+/** 详情页自动刷新（#118）：他处（另一标签页）拆完一章落库后，本页 3s 轮询探测到计数变化自动对齐，
+ * 全部抽完后轮询自动停（无持续请求）。LLM 未配置走不了真实抽取，直库标记 done + 插队列条目模拟落库效果。 */
+test('拆书详情页：他处变更自动刷新，抽完停轮（#118）', async ({ page }) => {
+  const ctx = await api();
+  const txt = ['序章', '雪夜。', '第一章 北境', '少年出城。'].join('\n');
+  const book = await (await ctx.post('/api/references?format=txt&title=e2e轮询书', { data: Buffer.from(txt, 'utf-8') })).json();
+
+  try {
+    await page.goto(`/#/references/${book.id}`);
+    await expect(page.getByText('已抽取 0 章')).toBeVisible();
+
+    // 模拟另一标签拆完「序章」落库：章节标 done + 一条 pending 队列条目（列名对照 docs/db-schema.md）
+    let db = openDatabase(E2E_DB_PATH);
+    try {
+      const chapter = db.prepare("SELECT id FROM reference_chapters WHERE reference_id = ? AND idx = 1").get(book.id) as { id: number };
+      db.prepare("UPDATE reference_chapters SET extract_status = 'done' WHERE id = ?").run(chapter.id);
+      db.prepare(
+        "INSERT INTO extraction_items (reference_id, chapter_id, type, title, content) VALUES (?, ?, 'setting', 'e2e轮询条目', '测试内容')"
+      ).run(book.id, chapter.id);
+    } finally {
+      db.close();
+    }
+
+    // 轮询自动对齐：进度 + 确认队列都更新（3s 间隔 + 余量）
+    await expect(page.getByText('已抽取 1 章')).toBeVisible({ timeout: 8_000 });
+    await expect(page.getByRole('heading', { name: '确认队列（1）' })).toBeVisible();
+
+    // 拆完最后一章 → 页面对齐到 2/2，轮询收尾停止
+    db = openDatabase(E2E_DB_PATH);
+    try {
+      db.prepare("UPDATE reference_chapters SET extract_status = 'done' WHERE reference_id = ?").run(book.id);
+    } finally {
+      db.close();
+    }
+    await expect(page.getByText('已抽取 2 章')).toBeVisible({ timeout: 8_000 });
+
+    let pollRequests = 0;
+    page.on('request', (req) => {
+      if (req.url().endsWith('/api/references')) pollRequests += 1;
+    });
+    await page.waitForTimeout(8_000); // 覆盖至少两个轮询间隔，断言静默
+    expect(pollRequests).toBe(0);
+  } finally {
+    await ctx.delete(`/api/references/${book.id}`);
+    await ctx.dispose();
+  }
 });
