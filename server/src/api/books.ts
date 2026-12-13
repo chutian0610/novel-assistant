@@ -14,6 +14,8 @@ import {
   type BookRecord,
   type BookWriteInput,
   type MaterialOverrides,
+  TARGET_CHAPTER_LENGTH_MIN,
+  TARGET_CHAPTER_LENGTH_MAX,
 } from '../books/store';
 import type { DB } from '../db/open';
 import { deleteChapterBlockEmbeddingsByBook } from '../embeddings/store';
@@ -46,8 +48,8 @@ const bookCreateSchema = z
     targetChapterLength: z
       .number()
       .int()
-      .min(300, '目标章长至少为 300 字')
-      .max(20000, '目标章长至多为 20000 字')
+      .min(TARGET_CHAPTER_LENGTH_MIN, `目标章长至少为 ${TARGET_CHAPTER_LENGTH_MIN} 字`)
+      .max(TARGET_CHAPTER_LENGTH_MAX, `目标章长至多为 ${TARGET_CHAPTER_LENGTH_MAX} 字`)
       .nullable()
       .optional(),
   })
@@ -64,8 +66,8 @@ const bookPatchSchema = z
     targetChapterLength: z
       .number()
       .int()
-      .min(300, '目标章长至少为 300 字')
-      .max(20000, '目标章长至多为 20000 字')
+      .min(TARGET_CHAPTER_LENGTH_MIN, `目标章长至少为 ${TARGET_CHAPTER_LENGTH_MIN} 字`)
+      .max(TARGET_CHAPTER_LENGTH_MAX, `目标章长至多为 ${TARGET_CHAPTER_LENGTH_MAX} 字`)
       .nullable()
       .optional(),
   })

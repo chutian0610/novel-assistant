@@ -23,7 +23,7 @@ import {
   seedTimelineEvent,
   seedVolume,
 } from './helpers';
-import { buildSemanticMessages } from '../src/pipeline/verify';
+import { buildSemanticMessages, textFingerprint } from '../src/pipeline/verify';
 
 async function setConfig(request: ReturnType<typeof createTestApp>['request'], patch: { mode?: string; autoRunLimit?: number }) {
   return request.put('/api/settings/pipeline', patch);
@@ -810,7 +810,7 @@ it('篇幅项一键重写后仍超带：重建挂起而非死锁（#169 review P
   // 一键重写（产物仍超带）：rewrite 不抑制重建——新篇幅挂起必须出现，run 不得挂死
   const rewrite = await env.request.post(`/api/books/${bookId}/chapters/1/suspensions/${item.id}/rewrite`, {});
   expect(rewrite.status).toBe(200);
-  expect(rewrite.body.run).toMatchObject({ status: 'suspended', lengthFixRounds: 1 });
+  expect(rewrite.body.run).toMatchObject({ status: 'suspended', lengthFixRounds: 2 }); // 自动压缩 1 + 人工重写 1
   const items = await pendingSuspensions(env, bookId);
   expect(items).toHaveLength(1);
   expect(items[0].detail).toMatchObject({ lengthCheck: true, current: OVERLONG_TEXT.length });
@@ -832,4 +832,63 @@ it('重新生成重置 lengthFixRounds：每次生成都保有压缩轮机会（
   const second = await generate(env, bookId); // done 章 重新生成 = 全新 run
   expect(second.body.run).toMatchObject({ status: 'done', lengthFixRounds: 1 }); // 轮次已归零并再次用满
   expect(second.body.chapter.content).toBe(PASS_TEXT);
+});
+
+it('ignore 接受按文本作用域：换稿重写后超带重建而非静默放行（#169 review P0-1 作用域）', async () => {
+  const SHORTER_OVERLONG = OVERLONG_TEXT + '他还记得那年北境的第一场雪来得格外早，军中的粮道因此改了三次。'; // 不同长度的新超长文
+  const llm = new FakeLLM({
+    respond: { verify: semanticResult([]), draft: draftResult(OVERLONG_TEXT) },
+    respondSequence: {
+      draft: [draftResult(OVERLONG_TEXT), draftResult(OVERLONG_TEXT)],
+      verify: [semanticResult([]), semanticResult([])],
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+  await generate(env, bookId);
+  const [item] = await pendingSuspensions(env, bookId);
+
+  // ignore 接受当前文本 → commit
+  const resolve = await env.request.post(`/api/books/${bookId}/chapters/1/suspensions/${item.id}/resolve`, {
+    resolution: 'ignore',
+  });
+  expect(resolve.body.run).toMatchObject({ status: 'done' });
+
+  // 重新生成且正文不同（换章纲重写的场景）：旧 ignore 只作用于被接受的旧文本——
+  // 新文本（不同指纹）超带时篇幅项必须重建，而非静默放行
+  const OVERLONG_V2 = OVERLONG_TEXT + ' supplementary tail。'; // 不同指纹、仍超带
+  llm.script.respondSequence = { draft: [draftResult(SHORTER_OVERLONG), draftResult(OVERLONG_V2)] };
+  llm.script.respond.verify = semanticResult([]);
+  const res = await generate(env, bookId);
+  if (res.body.run.status !== 'suspended') {
+    const all = (await env.request.get(`/api/books/${bookId}/suspensions`)).body.items;
+    expect.unreachable('DEBUG2::' + JSON.stringify({ run: res.body.run.status, lfr: res.body.run.lengthFixRounds, len: (res.body.chapter?.content ?? '').length, all: all.map((i: { title: string; status: string; resolution: string; detail: { current?: number } }) => [i.title, i.status, i.resolution, i.detail.current]) }));
+  }
+  expect(res.body.run).toMatchObject({ status: 'suspended' });
+  const items = await pendingSuspensions(env, bookId);
+  expect(items).toHaveLength(1);
+  // 重建项携带当前文本（压缩产物 OVERLONG_V2）的长度与指纹；被 ignore 的旧文本指纹不作用
+  expect(items[0].detail).toMatchObject({ lengthCheck: true, current: OVERLONG_V2.length });
+  expect(items[0].detail.fingerprint).not.toBe(textFingerprint(OVERLONG_TEXT));
+});
+
+it('过短章节不走压缩轮（方向相反无意义）：直接建项交人工（#169 review P2-3）', async () => {
+  const llm = new FakeLLM({
+    respond: { draft: draftResult(PASS_TEXT), verify: semanticResult([]) },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+  // 目标章长调大到 400 → 容忍带 240~600：标准夹具 PASS_TEXT（225 字）落入「过短」侧
+  //（8 维全过，只有字数不达标）
+  const patch = await env.request.patch(`/api/books/${bookId}`, { targetChapterLength: 400 });
+  expect(patch.status).toBe(200);
+
+  const res = await generate(env, bookId);
+  expect(res.body.run).toMatchObject({ status: 'suspended', lengthFixRounds: 0 }); // 零压缩尝试
+  expect(llm.calls.filter((call) => call.task === 'draft')).toHaveLength(1); // 仅初始 draft
+  const items = await pendingSuspensions(env, bookId);
+  if (items.length !== 1) {
+    const all = (await env.request.get(`/api/books/${bookId}/suspensions`)).body.items;
+    expect.unreachable('DEBUG3::' + JSON.stringify(all.map((i: { title: string; reason: string; status: string; round: number }) => [i.title, i.status, i.round, i.reason])));
+  }
+  expect(items).toHaveLength(1);
+  expect(items[0].reason).toContain('低于');
 });

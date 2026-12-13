@@ -581,6 +581,9 @@ export interface SuspensionDetail {
   target?: number;
   min?: number;
   max?: number;
+  /** 篇幅挂起：正文内容指纹（#169 review P0-1 作用域）——裁决接受的是「这一版正文」，
+   *  换稿重写后长度可能恰好相同，指纹才是接受语义的可靠作用域键 */
+  fingerprint?: number;
 }
 
 export interface SuspensionRecord {

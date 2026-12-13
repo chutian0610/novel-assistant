@@ -69,11 +69,11 @@ export interface PipelineResult {
 /** 启动或续跑指定章的生成管线，返回 commit 后的章节、运行状态与快照（挂起时章节为 null） */
 export async function runChapterPipeline(db: DB, llm: LLMProvider, bookId: number, idx: number): Promise<PipelineResult> {
   // API 层已 requireBook；防御性兜底
-  if (!getBook(db, bookId)) throw new Error(`书 ${bookId} 不存在（应先由 API 层 404 拦截）`);
+  const book = getBook(db, bookId);
+  if (!book) throw new Error(`书 ${bookId} 不存在（应先由 API 层 404 拦截）`);
+  const targetLength = book.targetChapterLength ?? DEFAULT_TARGET_CHAPTER_LENGTH;
 
   const existing = getRun(db, bookId, idx);
-  const book = getBook(db, bookId)!;
-  const targetLength = book.targetChapterLength ?? DEFAULT_TARGET_CHAPTER_LENGTH;
   // 前置校验约束一切「将要执行 prepare」的启动（新启动 / 重新生成 / 无视图续跑）；
   // 断点续跑复用已落盘视图，不受大纲后续漂移影响
   const willPrepare = existing === null || existing.status === 'done' || existing.preparedView === null;

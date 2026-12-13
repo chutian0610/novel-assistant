@@ -1,4 +1,5 @@
 import { parseLooseJson } from '../llm/parse';
+import { DEFAULT_TARGET_CHAPTER_LENGTH } from '../books/store';
 import { STRUCTURED_MAX_TOKENS, type LLMProvider } from '../llm/types';
 import type { BookRecord } from '../books/store';
 import { OUTLINE_STATUS_LABELS, type ChapterOutlineRecord, type VolumeRecord } from './store';
@@ -71,7 +72,7 @@ async function completeOutline(
 }
 
 const EXPAND_PROMPT = `你是网文大纲编辑。给定书契约、卷纲与某章的当前章纲，为该章提出 3-5 个差异化的剧情展开方案：每个方案包含章节标题（title）与 100-200 字的展开概要（summary），方案之间在冲突来源、推进方式、章末钩子上应有明显差异。
-展开概要的剧情量以单章目标篇幅（约 3000 字）能写完为准——约 1 个核心冲突加 2-3 个场景，不要塞入超过单章容量的剧情。
+
 只输出 JSON，不要输出任何其他文字。格式：
 {"options":[{"title":"章节标题","summary":"剧情展开概要"}]}`;
 
@@ -96,7 +97,8 @@ export async function expandChapterOutline(llm: LLMProvider, ctx: ExpandContext)
   ];
   if (ctx.hint) lines.push(`【作者要求】${ctx.hint}`);
 
-  const { content, model } = await completeOutline(llm, EXPAND_PROMPT, lines.join('\n'), 0.8);
+  const expandPrompt = `${EXPAND_PROMPT}\n${expandGranularityAnchor(ctx.book.targetChapterLength ?? DEFAULT_TARGET_CHAPTER_LENGTH)}`;
+  const { content, model } = await completeOutline(llm, expandPrompt, lines.join('\n'), 0.8);
   return { options: parseOptions(content), model };
 }
 
@@ -238,9 +240,18 @@ export interface ChapterOutlineAutofillContext {
   skeletonText?: string;
 }
 
+/** 颗粒度锚点（#169 review P2-2）：按书内目标章长生成，章纲剧情量与正文篇幅约定同源 */
+function granularityAnchor(target: number): string {
+  return `颗粒度锚点：每章概要只装单章目标篇幅（约 ${target} 字）能承载的剧情量——约 1 个核心冲突加 2-3 个场景；装不下的剧情拆到后续章，不要把一条完整故事线塞进一章。`;
+}
+
+function expandGranularityAnchor(target: number): string {
+  return `展开概要的剧情量以单章目标篇幅（约 ${target} 字）能写完为准——约 1 个核心冲突加 2-3 个场景，不要塞入超过单章容量的剧情。`;
+}
+
 const AUTOFILL_PROMPT_BASE = `你是网文大纲编辑。给定书契约、本卷卷纲与前卷概要，为这一卷铺出全部章纲草案：每章包含章节标题（title）与 80-150 字的剧情概要（summary）。
 要求：章数按卷纲信息量定（16-40 章）；相邻章之间剧情有推进关系；不得与前卷剧情重复。
-颗粒度锚点：每章概要只装单章目标篇幅（约 3000 字）能承载的剧情量——约 1 个核心冲突加 2-3 个场景；装不下的剧情拆到后续章，不要把一条完整故事线塞进一章。`;
+`;
 /** 章末规则二选一（issue #149）：普通卷每章留钩追读；大结局卷收束主线，末章不留续读钩子 */
 const AUTOFILL_RULE_NORMAL = '每章末尾有钩子。';
 const AUTOFILL_RULE_FINAL = '本卷为全书大结局：整体收束主线冲突、回收核心伏笔、推向最高潮，末章收束全卷、不留续读钩子。';
@@ -262,7 +273,8 @@ export async function proposeChapterOutlines(llm: LLMProvider, ctx: ChapterOutli
   const skeleton = skeletonLine(ctx.skeletonText);
   if (skeleton) lines.push(skeleton);
 
-  const prompt = `${AUTOFILL_PROMPT_BASE}\n${ctx.isFinal ? AUTOFILL_RULE_FINAL : AUTOFILL_RULE_NORMAL}\n${AUTOFILL_FORMAT}`;
+  const anchor = granularityAnchor(ctx.book.targetChapterLength ?? DEFAULT_TARGET_CHAPTER_LENGTH);
+  const prompt = `${AUTOFILL_PROMPT_BASE}\n${anchor}\n${ctx.isFinal ? AUTOFILL_RULE_FINAL : AUTOFILL_RULE_NORMAL}\n${AUTOFILL_FORMAT}`;
   const { content, model } = await completeOutline(llm, prompt, lines.join('\n'), 0.7);
   return { chapters: parseChapterOutlineDrafts(content), model };
 }

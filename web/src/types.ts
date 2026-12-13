@@ -769,6 +769,8 @@ export interface SuspensionDetail {
   target?: number;
   min?: number;
   max?: number;
+  /** 篇幅挂起：正文内容指纹（裁决接受的作用域键） */
+  fingerprint?: number;
 }
 
 // ---- 修正事实预览闭环（#165，与 server/src/facts/fact-resolution.ts 为镜像副本） ----

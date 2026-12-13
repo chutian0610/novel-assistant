@@ -70,6 +70,9 @@ const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 /** 目标章长默认值（#169）：书契约未显式约定时的正文篇幅目标（字） */
 export const DEFAULT_TARGET_CHAPTER_LENGTH = 3000;
+/** 目标章长合法区间（#169 review P2-1）：zod 校验与 AI 起草 clamp 共用，防三处手写漂移 */
+export const TARGET_CHAPTER_LENGTH_MIN = 300;
+export const TARGET_CHAPTER_LENGTH_MAX = 20000;
 
 // ---------- 书：查询 ----------
 
