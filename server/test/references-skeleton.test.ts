@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { configureRoute, createTestApp, extractQueue, extractResult, runExtractTask, seedMaterial, seedReference, type TestExtractionItem } from './helpers';
+import { configureRoute, createTestApp, extractQueue, extractResult, runExtractTask, seedMaterial, seedReference, withZeroRetryDelay, type TestExtractionItem } from './helpers';
 
 const SKELETON_PAYLOAD = {
   pacingCurve: '黄金三章开局，随后放缓',
@@ -79,12 +79,7 @@ async function seedChapterEntries(env: ReturnType<typeof createTestApp>, referen
     ],
   };
   // #130 重试：未脚本化的章落默认 'fake:extract'（非 JSON）→ 每章重试 3 次；注入零退避保测试时限
-  process.env.EXTRACT_RETRY_DELAY_MS = '0';
-  try {
-    await runExtractTask(env.request, referenceId);
-  } finally {
-    delete process.env.EXTRACT_RETRY_DELAY_MS;
-  }
+  await withZeroRetryDelay(() => runExtractTask(env.request, referenceId));
 }
 
 it('骨骼混合输入：已抽取章用条目、未抽取章用开头片段，scope 如实标注（#122）', async () => {

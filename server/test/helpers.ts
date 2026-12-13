@@ -457,3 +457,14 @@ export async function runExtractTask(request: TestEnv['request'], referenceId: n
   if (res.status !== 202) throw new Error(`发起拆书任务失败：${res.status} ${JSON.stringify(res.body)}`);
   return waitExtractRunSettled(request, referenceId, timeoutMs);
 }
+
+/** 拆书解析失败重试（#130）的测试注入：零退避消除失败路径的真实等待；
+ * finally 兜底防断言失败时把环境变量泄漏给同 worker 后续测试 */
+export async function withZeroRetryDelay(run: () => Promise<void>): Promise<void> {
+  process.env.EXTRACT_RETRY_DELAY_MS = '0';
+  try {
+    await run();
+  } finally {
+    delete process.env.EXTRACT_RETRY_DELAY_MS;
+  }
+}

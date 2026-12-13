@@ -20,20 +20,25 @@ const EXTRACT_PREVIEW_CHARS = Number(process.env.EXTRACT_PREVIEW_CHARS) || 4_000
 const EXTRACT_CONCURRENCY = Math.max(1, Number(process.env.EXTRACT_CONCURRENCY) || 3);
 
 /** 解析失败重试（issue #130）：M3.1 偶发输出截断 JSON（悬挂键截断连 parse.ts 括号补全都救不回），
- * 实证失败章续跑重试一次即过——对 ExtractionParseError 退避重试消化偶发故障；
- * 非解析错误维持一次失败即 failed 的原语义。尝试数与退避基数可环境变量覆盖（测试注入 0 延迟）。 */
-const EXTRACT_PARSE_ATTEMPTS = Math.max(1, Number(process.env.EXTRACT_PARSE_ATTEMPTS) || 3);
-const retryDelayMs = () => Number(process.env.EXTRACT_RETRY_DELAY_MS ?? 1_000);
+ * 实证失败章续跑重试一次即过——对 ExtractionParseError 退避重试消化偶发故障；默认 3 次尝试
+ * （1 次原调 + 2 次重试，比实证的「重试一次即过」留一档余量）；非解析错误维持一次失败即 failed 的原语义。
+ * 尝试数与退避基数均动态读环境变量（测试可注零延迟；延迟 0 合法，尝试数下限 1）。 */
+const getParseAttempts = (): number => {
+  const parsed = Number(process.env.EXTRACT_PARSE_ATTEMPTS);
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 3;
+};
+const getRetryDelayMs = (): number => Math.max(0, Number(process.env.EXTRACT_RETRY_DELAY_MS ?? 1_000));
 
 async function extractChapterWithRetry(llm: LLMProvider, chapterTitle: string, content: string): Promise<ExtractedMaterial[]> {
   let lastError: ExtractionParseError | null = null;
-  for (let attempt = 1; attempt <= EXTRACT_PARSE_ATTEMPTS; attempt++) {
-    if (attempt > 1) await new Promise((resolve) => setTimeout(resolve, retryDelayMs() * (attempt - 1)));
+  for (let attempt = 1; attempt <= getParseAttempts(); attempt++) {
+    if (attempt > 1) await new Promise((resolve) => setTimeout(resolve, getRetryDelayMs() * (attempt - 1)));
     try {
       return await extractChapter(llm, chapterTitle, content);
     } catch (cause) {
-      // 路由丢失原样抛（worker 外层停分发）；非解析错误不重试，交由调用方按原语义入 failed
-      if (cause instanceof RouteNotConfiguredError || !(cause instanceof ExtractionParseError)) throw cause;
+      // 非 ExtractionParseError（含 RouteNotConfiguredError）不重试：路由丢失等原样抛出，
+      // 由调用方按原语义处理（停分发 / 入 failed）
+      if (!(cause instanceof ExtractionParseError)) throw cause;
       lastError = cause;
     }
   }
