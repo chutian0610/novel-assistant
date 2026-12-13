@@ -393,6 +393,8 @@ onMounted(load);
       v-if="proposalVisible"
       :book-id="bookId"
       :use-ref-skeleton="useRefSkeleton"
+      :planned-volumes="book?.plannedVolumes ?? null"
+      :existing-count="tree.volumes.length"
       @adopted="proposalVisible = false; load()"
       @close="proposalVisible = false"
     />

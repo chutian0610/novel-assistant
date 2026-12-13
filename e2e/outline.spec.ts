@@ -174,6 +174,48 @@ test('批准全部草稿：确认后卷内草稿全部转已批准（#141）', a
   }
 });
 
+test('卷方案按全书规划预勾选大结局：最后一卷自动 isFinal（#153）', async ({ page }) => {
+  const ctx = await api();
+  // 规划 1 卷 → 打开弹窗即为最后一卷 → 预勾选大结局，请求体 isFinal:true
+  const book = await (await ctx.post('/api/books', { data: { title: 'e2e规划书', plannedVolumes: 1, arcPlan: '单卷收束' } })).json();
+  const requestBodies: string[] = [];
+  await page.route('**/volume-proposals', async (route) => {
+    requestBodies.push(route.request().postData() ?? '');
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        options: [
+          { index: 1, title: '全一卷', summary: '开局到收束。', chapterCount: 30 },
+          { index: 2, title: '方案乙', summary: '弧线乙。', chapterCount: 24 },
+          { index: 3, title: '方案丙', summary: '弧线丙。', chapterCount: 28 },
+        ],
+        model: 'mock',
+      }),
+    });
+  });
+
+  try {
+    await page.goto(`/#/books/${book.id}/outline`);
+    await page.getByRole('button', { name: 'AI 生成卷纲' }).click();
+    const dialog = page.locator('.modal-panel');
+    // 规划提示行可见 + checkbox 已预勾选
+    await expect(dialog.getByText(/按全书规划（共 1 卷），这是最后一卷/)).toBeVisible();
+    const checkbox = dialog.getByText('这是大结局卷');
+    await expect(checkbox).toBeVisible();
+    const input = page.locator('.modal-panel input[type=checkbox]');
+    await expect(input).toBeChecked();
+    // 直接点生成（不手动勾选）→ isFinal:true
+    await dialog.getByRole('button', { name: '生成方案' }).click();
+    await expect(dialog.getByText('全一卷（建议约 30 章）')).toBeVisible();
+    expect(requestBodies.length).toBe(1);
+    expect(JSON.parse(requestBodies[0]).isFinal).toBe(true);
+  } finally {
+    await ctx.delete(`/api/books/${book.id}`);
+    await ctx.dispose();
+  }
+});
+
 test('卷方案两段式：挂载不自动请求、hint 传递与保留、重新生成、采纳建卷（#145）', async ({ page }) => {
   const ctx = await api();
   const book = await (await ctx.post('/api/books', { data: { title: 'e2e两段式书' } })).json();

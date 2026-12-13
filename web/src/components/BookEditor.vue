@@ -19,6 +19,9 @@ const form = reactive({
   genre: props.book?.genre ?? '',
   tone: props.book?.tone ?? '',
   promise: props.book?.promise ?? '',
+  /** 全书卷规划（#153）：规划卷数（空 = 未规划）与主线弧文本 */
+  plannedVolumes: props.book?.plannedVolumes != null ? String(props.book.plannedVolumes) : '',
+  arcPlan: props.book?.arcPlan ?? '',
 });
 
 const saving = ref(false);
@@ -58,11 +61,14 @@ async function submit() {
   }
   saving.value = true;
   error.value = null;
+  const plannedVolumes = form.plannedVolumes.trim() === '' ? null : Number(form.plannedVolumes);
   const body = {
     title: form.title,
     genre: form.genre.trim(),
     tone: form.tone.trim(),
     promise: form.promise.trim(),
+    plannedVolumes,
+    arcPlan: form.arcPlan.trim(),
   };
   try {
     if (isEdit.value && props.book) {
@@ -120,6 +126,15 @@ async function submit() {
 
         <label class="editor-label">承诺
           <textarea v-model="form.promise" class="input" rows="3" placeholder="对读者的核心承诺，如：主角稳步升级，无虐主，伏笔必回收"></textarea>
+        </label>
+
+        <div class="form-grid">
+          <label class="editor-label">规划卷数（可选）
+            <input v-model="form.plannedVolumes" class="input" type="number" min="1" placeholder="如：5（留空 = 未规划）" />
+          </label>
+        </div>
+        <label class="editor-label">主线弧（可选）
+          <textarea v-model="form.arcPlan" class="input" rows="2" placeholder="贯穿全书的主线冲突与收束思路；生成卷纲/铺排章纲时会作为全书坐标注入"></textarea>
         </label>
 
         <p v-if="error" class="error-text">{{ error }}</p>

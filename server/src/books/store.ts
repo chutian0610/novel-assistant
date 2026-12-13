@@ -8,6 +8,10 @@ export interface BookRecord {
   genre: string;
   tone: string;
   promise: string;
+  /** 全书卷规划（#153）：规划总卷数；null = 未规划 */
+  plannedVolumes: number | null;
+  /** 主线弧文本：贯穿全书的主线冲突与收束思路；'' = 未填 */
+  arcPlan: string;
   materialCount: number;
   createdAt: string;
   updatedAt: string;
@@ -18,6 +22,8 @@ export interface BookWriteInput {
   genre: string;
   tone: string;
   promise: string;
+  plannedVolumes?: number | null;
+  arcPlan?: string;
 }
 
 /** 书内覆写补丁：按键遮蔽全局素材的同名字段，不回写全局库（形状同共享的素材字段补丁） */
@@ -41,6 +47,8 @@ interface BookRow {
   genre: string;
   tone: string;
   promise: string;
+  planned_volumes: number | null;
+  arc_plan: string;
   material_count: number;
   created_at: string;
   updated_at: string;
@@ -84,8 +92,10 @@ export function getBook(db: DB, id: number): BookRecord | null {
 
 export function createBook(db: DB, input: BookWriteInput): BookRecord {
   const info = db
-    .prepare('INSERT INTO books (title, genre, tone, promise) VALUES (?, ?, ?, ?)')
-    .run(input.title, input.genre, input.tone, input.promise);
+    .prepare(
+      'INSERT INTO books (title, genre, tone, promise, planned_volumes, arc_plan) VALUES (?, ?, ?, ?, ?, ?)'
+    )
+    .run(input.title, input.genre, input.tone, input.promise, input.plannedVolumes ?? null, input.arcPlan ?? '');
   return getBook(db, Number(info.lastInsertRowid))!;
 }
 
@@ -93,12 +103,14 @@ export function updateBook(db: DB, id: number, patch: Partial<BookWriteInput>): 
   const existing = getBook(db, id);
   if (!existing) return null;
   db.prepare(
-    `UPDATE books SET title = ?, genre = ?, tone = ?, promise = ?, updated_at = ${NOW} WHERE id = ?`
+    `UPDATE books SET title = ?, genre = ?, tone = ?, promise = ?, planned_volumes = ?, arc_plan = ?, updated_at = ${NOW} WHERE id = ?`
   ).run(
     patch.title ?? existing.title,
     patch.genre ?? existing.genre,
     patch.tone ?? existing.tone,
     patch.promise ?? existing.promise,
+    patch.plannedVolumes !== undefined ? patch.plannedVolumes : existing.plannedVolumes,
+    patch.arcPlan !== undefined ? patch.arcPlan : existing.arcPlan,
     id
   );
   return getBook(db, id);
@@ -194,6 +206,8 @@ function toBookRecord(row: BookRow): BookRecord {
     genre: row.genre,
     tone: row.tone,
     promise: row.promise,
+    plannedVolumes: row.planned_volumes,
+    arcPlan: row.arc_plan,
     materialCount: row.material_count,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

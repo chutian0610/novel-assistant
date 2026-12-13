@@ -612,4 +612,9 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX idx_reference_extract_runs_ref ON reference_extract_runs(reference_id, status);
   CREATE UNIQUE INDEX idx_reference_extract_runs_active ON reference_extract_runs(reference_id) WHERE status IN ('running', 'stopping');
   `,
+  // v?：书契约扩展——全书卷规划（规划总卷数 + 主线弧文本，#153）；planned_volumes NULL = 未规划
+  `
+  ALTER TABLE books ADD COLUMN planned_volumes INTEGER;
+  ALTER TABLE books ADD COLUMN arc_plan TEXT NOT NULL DEFAULT '';
+  `,
 ];
