@@ -451,7 +451,14 @@ export interface BulkAcceptResponse {
 
 // ---- 注入视图（与 server/src/packing/pack.ts 为镜像副本，增删字段须两处同步） ----
 
-export type PackingLayerKey = 'contract' | 'authorProfile' | 'outline' | 'recentSummaries' | 'characters' | 'relevance';
+export type PackingLayerKey =
+  | 'contract'
+  | 'authorProfile'
+  | 'outline'
+  | 'recentSummaries'
+  | 'characters'
+  | 'facts'
+  | 'relevance';
 
 export interface PackingItem {
   refType:
@@ -462,6 +469,9 @@ export interface PackingItem {
     | 'chapter-outline'
     | 'chapter-summary'
     | 'character-state'
+    | 'fact-relation'
+    | 'timeline-event'
+    | 'foreshadow'
     | 'material';
   refId: number | null;
   title: string;
@@ -744,6 +754,8 @@ export interface SuspensionDetail {
   quote?: string;
   explanation?: string;
   factHint?: string;
+  /** 语义项：核查置信度（#162；low 不建项，此处恒 high/medium；旧挂起项无此字段） */
+  confidence?: 'high' | 'medium' | 'low';
 }
 
 export interface Suspension {

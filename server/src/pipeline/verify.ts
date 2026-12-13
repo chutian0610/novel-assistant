@@ -206,7 +206,7 @@ function sanitizeConfidence(raw: unknown): SemanticConfidence {
 export function buildSemanticMessages(db: DB, bookId: number, idx: number, draft: string): ChatMessage[] {
   const snapshot = buildFactSnapshot(db, bookId);
   const sections: string[] = [
-    `本章是第 ${idx} 章；以下事实快照是截至本章之前的既定事实（本章新增事实尚未回灌）。`,
+    `本章是第 ${idx} 章；以下事实快照来自事实库当前内容（本章的新增事实要等本章落稿后才自动回灌，库中若有本章预登记事实亦以库内为准）。`,
     `【正文（第 ${idx} 章）】\n${draft}`,
   ];
   if (snapshot.states.length > 0) {

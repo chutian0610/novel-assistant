@@ -375,6 +375,27 @@ it('low confidence 语义冲突不建挂起：降噪直接放行（#162）', asy
   expect(await pendingSuspensions(env, bookId)).toHaveLength(0);
 });
 
+it('已挂起的 pending 项遇冲突降级为 low：对账自动消除（#162 降噪一致性）', async () => {
+  const llm = new FakeLLM({
+    respond: {
+      draft: draftResult(PASS_TEXT),
+      // 首轮：high 冲突挂起
+      verify: semanticResult([{ quote: SEM_QUOTE_OLD, explanation: '明确矛盾', factHint: '', confidence: 'high' }]),
+    },
+  });
+  const { env, bookId } = await seedPipelineBook(llm);
+  await generate(env, bookId);
+  expect((await pendingSuspensions(env, bookId))).toHaveLength(1);
+
+  // 一键重写（复检，fixRounds+1）→ 复检轮核查器把同一 quote 降级为 low：pending 被对账消除
+  llm.script.respondSequence = { verify: [semanticResult([{ quote: SEM_QUOTE_OLD, explanation: '降级拿不准', factHint: '', confidence: 'low' }])] };
+  const [item] = await pendingSuspensions(env, bookId);
+  const res = await env.request.post(`/api/books/${bookId}/chapters/1/suspensions/${item.id}/rewrite`, {});
+  expect(res.status).toBe(200);
+  expect(res.body.run).toMatchObject({ status: 'done' }); // 消除后无 pending → commit
+  expect(await pendingSuspensions(env, bookId)).toHaveLength(0);
+});
+
 it('medium/high confidence 语义冲突照常挂起，detail 带置信度（#162）', async () => {
   const llm = new FakeLLM({
     respond: {
@@ -408,7 +429,7 @@ it('语义核查上下文与 draft 同源快照：章号 + 截至本章说明 + 
   const user = messages[1]!.content;
   // 本章章号 + 快照时点说明（时序演进规则的前提）
   expect(user).toContain('本章是第 2 章');
-  expect(user).toContain('截至本章之前');
+  expect(user).toContain('本章落稿后才自动回灌');
   expect(user).toContain('【正文（第 2 章）】');
   // 与 draft 注入同源：seedPipelineBook 预置的关系行逐字出现（facts/snapshot.ts 渲染器）
   expect(user).toContain('陆沉舟 → 玄阳真人：师徒（第');
