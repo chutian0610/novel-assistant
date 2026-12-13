@@ -47,11 +47,9 @@ import { parseMaterialFieldPatch } from './material-patch';
 import { parseBody, parseId, readJson } from './validate';
 
 // 20MB（issue #50）：真实网文单卷普遍 5–15MB（342 万字 ≈ 10.5MB），5MB 上限让拆书主流程第一步就卡住
-const MAX_TXT_BYTES = 20 * 1024 * 1024;
-const MAX_EPUB_BYTES = 50 * 1024 * 1024;
-/** 上限的 MB 数：413 文案与前端提示共用同一口径，避免两处漂移 */
-const MAX_TXT_MB = MAX_TXT_BYTES / (1024 * 1024);
-const MAX_EPUB_MB = MAX_EPUB_BYTES / (1024 * 1024);
+const UPLOAD_LIMITS = { txt: 20 * 1024 * 1024, epub: 50 * 1024 * 1024 } as const;
+/** 上限的 MB 文案：从 bytes 单源推导，413 与前端提示同口径，不会改一处忘另一处 */
+const uploadMb = (maxBytes: number) => `${maxBytes / (1024 * 1024)}MB`;
 /** 自定义分章正则长度上限与预览返回的章节数/片段截断（issue #116） */
 const MAX_PATTERN_CHARS = 500;
 const PREVIEW_CHAPTER_LIMIT = 500;
@@ -65,24 +63,24 @@ function mapExtractionError(cause: unknown): unknown {
   return cause;
 }
 
-/** 上传与预览共用的字节读取：空内容与大小上限校验（413 文案带 MB 数，与前端提示同口径） */
-async function readUploadBytes(c: Context, maxBytes: number, maxMb: number): Promise<Buffer> {
+/** 上传与预览共用的字节读取：空内容与大小上限校验 */
+async function readUploadBytes(c: Context, maxBytes: number): Promise<Buffer> {
   const bytes = Buffer.from(await c.req.arrayBuffer());
   if (bytes.length === 0) throw new HttpError(400, '上传内容为空');
-  if (bytes.length > maxBytes) throw new HttpError(413, `文件超过大小上限（${maxMb}MB）`);
+  if (bytes.length > maxBytes) throw new HttpError(413, `文件超过大小上限（${uploadMb(maxBytes)}）`);
   return bytes;
 }
 
 /** txt 上传解析：解码（UTF-8/GB18030 回退）+ 非空校验 */
 async function parseTxtReference(c: Context): Promise<{ text: string }> {
-  const text = decodeReferenceText(await readUploadBytes(c, MAX_TXT_BYTES, MAX_TXT_MB));
+  const text = decodeReferenceText(await readUploadBytes(c, UPLOAD_LIMITS.txt));
   if (text.trim() === '') throw new HttpError(400, '上传内容为空');
   return { text };
 }
 
 /** epub 上传解析：spine 每文档一章（#126），附元数据书名 */
 async function parseEpubReference(c: Context): Promise<{ title?: string; chapters: ParsedChapter[] }> {
-  const bytes = await readUploadBytes(c, MAX_EPUB_BYTES, MAX_EPUB_MB);
+  const bytes = await readUploadBytes(c, UPLOAD_LIMITS.epub);
   try {
     const parsed = parseEpub(bytes);
     return { title: parsed.title, chapters: parsed.chapters };
@@ -94,6 +92,13 @@ async function parseEpubReference(c: Context): Promise<{ title?: string; chapter
 /** 请求里的自定义分章正则（缺省空串 = 内置默认规则） */
 function titlePatternOf(c: Context): string {
   return (c.req.query('titlePattern') ?? '').trim();
+}
+
+/** 空章过滤 + 兜底 400：上传与预览共用的「分不出章节」口径 */
+function nonEmptyChapters(chapters: ParsedChapter[]): ParsedChapter[] {
+  const kept = chapters.filter((chapter) => chapter.content.length > 0);
+  if (kept.length === 0) throw new HttpError(400, '未能从文件中识别出任何章节');
+  return kept;
 }
 
 /** 分章（issue #116）：空串走内置默认规则；自定义正则编译校验 + worker 执行，非法正则/执行超时均映射 400 */
@@ -136,15 +141,12 @@ export function referencesRoutes(deps: { db: DB; llm: LLMProvider }) {
       if (titlePatternOf(c) !== '') throw new HttpError(400, '参数 titlePattern：epub 按 spine 结构分章，不支持自定义正则');
       const parsed = await parseEpubReference(c);
       if (title === '') title = parsed.title ?? '未命名参考书';
-      const chapters = parsed.chapters.filter((chapter) => chapter.content.length > 0);
-      if (chapters.length === 0) throw new HttpError(400, '未能从文件中识别出任何章节');
-      return c.json(createReference(db, title, format, chapters), 201);
+      return c.json(createReference(db, title, format, nonEmptyChapters(parsed.chapters)), 201);
     }
 
     const parsed = await parseTxtReference(c);
-    const chapters = (await resolveChapters(parsed.text, titlePatternOf(c))).chapters.filter((chapter) => chapter.content.length > 0);
-    if (chapters.length === 0) throw new HttpError(400, '未能从文件中识别出任何章节');
-    return c.json(createReference(db, title, format, chapters), 201);
+    const result = await resolveChapters(parsed.text, titlePatternOf(c));
+    return c.json(createReference(db, title, format, nonEmptyChapters(result.chapters)), 201);
   });
 
   // 分章预览（issue #116）：dry-run 不落库，供前端确认上传前核对拆分效果与自定义正则；epub 按 spine 分章无需预览（#126）
@@ -153,9 +155,7 @@ export function referencesRoutes(deps: { db: DB; llm: LLMProvider }) {
     if (format !== 'txt') throw new HttpError(400, '参数 format：预览仅支持 txt（epub 按 spine 结构分章，直接上传即可）');
     const parsed = await parseTxtReference(c);
     const result = await resolveChapters(parsed.text, titlePatternOf(c));
-    const chapters = result.chapters.filter((chapter) => chapter.content.length > 0);
-    // 与上传同口径：标题命中后全无正文（如通篇标题行）时同样拒绝，保证预览承诺 = 落库结果
-    if (chapters.length === 0) throw new HttpError(400, '未能从文件中识别出任何章节');
+    const chapters = nonEmptyChapters(result.chapters);
     // wholeBook 由 split 层结构化标记（无任何标题命中的「全文」兜底），向前端明示以便改用自定义规则
     const mode = result.wholeBook ? 'whole' : 'pattern';
     return c.json({

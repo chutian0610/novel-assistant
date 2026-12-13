@@ -195,6 +195,26 @@ it('epub 上传不支持自定义正则，带 titlePattern 返回 400（#126）'
   expect((res.body as { error?: string }).error ?? '').toContain('spine');
 });
 
+it('epub 章名与书名实体解码同口径（#126 审查补）', async () => {
+  const { request } = createTestApp();
+  const files: Record<string, Uint8Array> = {
+    'META-INF/container.xml': strToU8(
+      `<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>`
+    ),
+    'content.opf': strToU8(
+      `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata><title>A&amp;B 手记</title></metadata><manifest><item id="c0" href="c0.xhtml" media-type="application/xhtml+xml"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c0"/><itemref idref="c1"/></spine></package>`
+    ),
+    // c0：无 heading，head <title> 实体解码后与书名相同 → 跳过，回退「第 1 章」
+    'c0.xhtml': strToU8(`<html><head><title>A&amp;B 手记</title></head><body><p>第一段正文。</p></body></html>`),
+    // c1：无 heading，head <title> 带实体 → 章名解码为「版权 &amp; 说明」的解码形态
+    'c1.xhtml': strToU8(`<html><head><title>版权 &amp;&lt;说明&gt;</title></head><body><p>第二段正文。</p></body></html>`),
+  };
+  const res = await request.postRaw('/api/references?format=epub', Buffer.from(zipSync(files)), 'application/epub+zip');
+  expect(res.status).toBe(201);
+  expect(res.body.title).toBe('A&B 手记');
+  expect(res.body.chapters.map((c) => c.title)).toEqual(['第 1 章', '版权 &<说明>']);
+});
+
 it('上传校验：未知 format / 空 txt / 分不出章节 / 文件超限分别报错', async () => {
   const { request } = createTestApp();
   expect((await request.postRaw('/api/references?format=pdf', 'x', 'application/pdf')).status).toBe(400);
