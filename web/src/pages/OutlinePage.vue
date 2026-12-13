@@ -19,6 +19,8 @@ const bookId = computed(() => Number(route.params.id));
 
 // 卷纲 AI 生成（issue #139）：骨骼参照开关仅本书引用含 skeleton 素材时展示
 const proposalVisible = ref(false);
+// 整卷铺排忙状态（issue #141）：同一时刻只铺一卷
+const autofillingVolumeId = ref<number | null>(null);
 const useRefSkeleton = ref(false);
 const hasSkeletonMaterial = ref(false);
 
@@ -135,6 +137,51 @@ async function saveEditor(value: { title: string; summary: string }) {
   }
 }
 
+/** 整卷铺排（issue #141）：仅空卷可用；生成+落 draft 一步完成，页面批量把关 */
+async function autofillChapters(volume: Volume & { chapters: ChapterOutline[] }) {
+  if (volume.chapters.length > 0 || autofillingVolumeId.value !== null) return;
+  autofillingVolumeId.value = volume.id;
+  actionError.value = null;
+  try {
+    const res = await api.post<{ count: number }>(
+      `/api/books/${bookId.value}/outlines/volumes/${volume.id}/chapter-proposals`,
+      { useRefSkeleton: useRefSkeleton.value }
+    );
+    actionError.value = null;
+    await load();
+    // 结果提示借ConfirmDialog体系之外的轻量文案：章纲数在卷标题处自然可见，不打扰
+    void res.count;
+  } catch (cause) {
+    actionError.value = errorMessage(cause);
+  } finally {
+    autofillingVolumeId.value = null;
+  }
+}
+
+/** 批量批准：卷内全部 draft 章纲逐条走既有状态接口（顺序执行，任一失败中断并提示） */
+async function approveAllDrafts(volume: Volume & { chapters: ChapterOutline[] }) {
+  const drafts = volume.chapters.filter((chapter) => chapter.status === 'draft');
+  if (drafts.length === 0) return;
+  if (
+    !(await confirmAction({
+      title: '批准全部草稿',
+      message: `将批准本卷全部 ${drafts.length} 条草稿章纲。批准后可继续锁定，锁定前仍可编辑。`,
+      confirmText: '全部批准',
+    }))
+  )
+    return;
+  actionError.value = null;
+  try {
+    for (const chapter of drafts) {
+      await api.post(`/api/books/${bookId.value}/outlines/chapters/${chapter.id}/status`, { status: 'approved' });
+    }
+    await load();
+  } catch (cause) {
+    actionError.value = errorMessage(cause);
+    await load();
+  }
+}
+
 /** 状态流转：草稿→已批准→锁定；锁定后仅可显式解锁。锁定/解锁是显式操作，需确认 */
 async function transition(chapter: ChapterOutline, to: OutlineStatus) {
   if (to === 'locked' && !(await confirmAction({ title: '锁定章纲', message: `锁定「${chapter.title}」？锁定的章纲不可再被编辑或删除，解锁需显式操作。`, confirmText: '锁定' }))) return;
@@ -216,6 +263,23 @@ onMounted(load);
             <p v-if="volume.summary" class="muted">{{ volume.summary }}</p>
           </div>
           <div class="outline-actions">
+            <button
+              class="btn"
+              type="button"
+              :disabled="volume.chapters.length > 0 || autofillingVolumeId === volume.id"
+              :title="volume.chapters.length > 0 ? '铺排仅适用于空卷；已有章纲可逐条编辑或 AI 展开' : '按卷纲一次性铺出整卷章纲草案（草稿态），随后可批量把关'"
+              @click="autofillChapters(volume)"
+            >
+              {{ autofillingVolumeId === volume.id ? '铺排中……' : 'AI 铺排章纲' }}
+            </button>
+            <button
+              v-if="volume.chapters.some((chapter) => chapter.status === 'draft')"
+              class="btn"
+              type="button"
+              @click="approveAllDrafts(volume)"
+            >
+              批准全部草稿
+            </button>
             <button class="btn" type="button" @click="openChapterEditor('create', volume)">新增章纲</button>
             <button class="btn" type="button" @click="openVolumeEditor('edit', volume)">编辑卷</button>
             <button class="btn btn-danger-ghost" type="button" @click="removeVolume(volume)">删除卷</button>
