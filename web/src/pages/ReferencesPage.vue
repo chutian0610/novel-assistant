@@ -73,14 +73,14 @@ async function pollTick() {
   if (document.hidden) return; // 页面不可见跳过请求，间隔照走；切回后的下个 tick 自动对齐
   try {
     const res = await api.get<ReferenceListResponse>('/api/references');
-    // 浅比对：长度或任一书的状态字段有变才落，避免无谓重渲染
+    // 按 id 配对的浅比对：长度或任一书的状态字段有变才落，避免无谓重渲染（列表可能重排，不能按 index 配对）
+    const previous = new Map(books.value.map((book) => [book.id, book]));
     const changed =
       res.items.length !== books.value.length ||
-      res.items.some((book, index) => {
-        const current = books.value[index];
+      res.items.some((book) => {
+        const current = previous.get(book.id);
         return (
           current === undefined ||
-          current.id !== book.id ||
           current.extracting !== book.extracting ||
           current.extractedCount !== book.extractedCount ||
           current.pendingItemCount !== book.pendingItemCount

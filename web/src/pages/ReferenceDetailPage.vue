@@ -155,7 +155,14 @@ async function pollTick() {
       return;
     }
     const current = reference.value;
-    if (current && latest.extractedCount === current.extractedCount && latest.pendingItemCount === current.pendingItemCount) return;
+    // 比对含 extracting：他标签从空闲转抽取而计数未变时（如 LLM 长调用卡在单章），徽章也要数秒内跟上
+    if (
+      current &&
+      latest.extractedCount === current.extractedCount &&
+      latest.pendingItemCount === current.pendingItemCount &&
+      latest.extracting === current.extracting
+    )
+      return;
     await loadQueue();
     syncPolling();
   } catch {
