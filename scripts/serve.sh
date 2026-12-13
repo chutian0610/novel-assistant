@@ -4,10 +4,17 @@
 # 用法：npm run serve:start | serve:stop | serve:status（PORT 可用环境变量覆盖，默认 8788）
 set -euo pipefail
 
+# 一律以包根为工作目录（日志/锁文件/构建产物的相对路径不随调用位置漂移）
+cd "$(dirname "$0")/.."
+
+command -v curl >/dev/null 2>&1 || { echo "需要 curl（健康检查用），请先安装"; exit 1; }
+
 LOG_FILE="data/serve.log"
+LOCK_DIR="data/serve.lock"
 PORT="${PORT:-8788}"
-# 精确特征：只匹配生产入口（tsx server/src/index.ts），不误伤 dev 的 tsx watch 与 e2e
-PROCESS_PATTERN='tsx server/src/index\.ts'
+# 唯一锚点（#109 审查 P1-1）：生产入口带 --from-serve 参数，与 e2e:server / dev 的
+# tsx server/src/index.ts / tsx watch server/src/index.ts 命令行区分开——三者同串，裸特征会误杀 e2e 后端
+PROCESS_PATTERN='tsx server/src/index\.ts --from-serve'
 
 health() { curl -sf --max-time 2 "http://localhost:${PORT}/health" >/dev/null 2>&1; }
 
@@ -21,15 +28,22 @@ start() {
       echo "已在运行：http://localhost:${PORT}（PID ${pids//$'\n'/ }），如需重启先 serve:stop"
       return 0
     fi
-    echo "发现进程（PID ${pids//$'\n'/ }）但健康检查未通过——端口被占或仍在启动，先 serve:stop 再试"
+    echo "发现进程（PID ${pids//$'\n'/ }）但健康检查未通过——若刚执行 start 属仍在启动（等待即可）；若长期无响应则为僵死，serve:stop 清理后再试"
     return 1
   fi
 
+  # start 互斥（#109 审查 P2-2）：build 阶段进程链不含特征，裸 pgrep 挡不住并发 start
+  mkdir "$LOCK_DIR" 2>/dev/null || { echo "已有 serve:start 进行中（data/serve.lock 存在）；若确认无并发 start，手动 rmdir data/serve.lock"; exit 1; }
+  trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+
   echo "构建前端并启动生产实例（端口 ${PORT}）……"
   npm run build
-  # setsid 完全脱离会话；日志落 data/（/tmp 会被系统清理且进程死后无从诊断）
-  setsid env PORT="$PORT" npm start > "$LOG_FILE" 2>&1 < /dev/null &
+  mkdir -p "$(dirname "$LOG_FILE")"
+  # setsid 完全脱离会话；日志落 data/（/tmp 会被系统清理且进程死后无从诊断）。
+  # 直接起 tsx 入口（带锚点参数），不走 npm start——避免第二次重复构建（#109 审查 P3-1）
+  setsid env PORT="$PORT" npx tsx server/src/index.ts --from-serve > "$LOG_FILE" 2>&1 < /dev/null &
 
+  # 最坏耗时约 90s（30 轮 × 单轮最坏 2s curl 超时 + 1s sleep）
   for _ in $(seq 1 30); do
     if health; then
       pids=$(server_pids)
@@ -38,7 +52,7 @@ start() {
     fi
     sleep 1
   done
-  echo "启动失败（30s 内健康检查未通过），查看 data/serve.log 排障"
+  echo "启动失败（健康检查最多约 90s 未通过），查看 data/serve.log 排障"
   return 1
 }
 
