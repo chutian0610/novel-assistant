@@ -157,6 +157,8 @@ export interface VolumeProposalContext {
   book: BookRecord;
   /** 已有卷（防重复立项，模型据此提出「下一卷」而非重建） */
   existingVolumes: { title: string; summary: string; chapterCount: number }[];
+  /** 未回收伏笔账本文本（调用方从 facts 取，格式化好）；缺省 = 无伏笔或未接账本 */
+  foreshadowLedger?: string;
   /** 大结局卷：收束主线、回收伏笔、不留续读钩子（issue #147）；与首卷定位互斥（首卷优先） */
   isFinal?: boolean;
   /** 参照书骨骼的紧凑文本（调用方从本书引用的 skeleton 素材取并截断）；缺省 = 不参照 */
@@ -165,6 +167,7 @@ export interface VolumeProposalContext {
 }
 
 const VOLUME_PROPOSAL_PROMPT = `你是网文主编。给定书契约与已有卷列表，为这本书提出 3 个新卷方案：每个方案包含卷名（title）、100-200 字的叙事弧线概要（summary，写明主线冲突推进、新引入的角色/势力与卷末高潮）、建议章数（chapterCount，20-40 的整数）。方案之间在冲突来源与推进节奏上应有明显差异，且不得与已有卷重复立项。
+若提供【伏笔账本】：中段卷方案应安排相关伏笔的推进或新伏笔的埋设。
 若【卷定位】指定了第一卷或大结局卷，把定位要求体现在 summary 中（大结局卷的 summary 须写明收束主线与核心伏笔的回收安排）。
 ${'参照骨骼时：只借鉴其节奏曲线与卷纲结构方法论，不得复用其中的任何专有名词（人名/势力/地名）。'}
 只输出 JSON，不要输出任何其他文字。格式：
@@ -178,6 +181,8 @@ export async function proposeVolumes(llm: LLMProvider, ctx: VolumeProposalContex
   if (positioning) lines.push(positioning);
   const skeleton = skeletonLine(ctx.skeletonText);
   if (skeleton) lines.push(skeleton);
+  if (ctx.foreshadowLedger) lines.push(ctx.foreshadowLedger);
+  if (ctx.isFinal && ctx.foreshadowLedger) lines.push('【伏笔回收要求】大结局卷的 summary 必须逐一写明伏笔账本中未回收伏笔的回收安排（哪章收、怎么收）。');
   if (ctx.hint) lines.push(`【作者要求】${ctx.hint}`);
 
   const result = await llm.complete('outline', {
