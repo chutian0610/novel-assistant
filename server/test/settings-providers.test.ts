@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { pickModelIds } from '../src/llm/openai';
 import { createTestApp, seedProvider } from './helpers';
 
 const VALID = {
@@ -129,4 +130,32 @@ it('DELETE 删除供应商；引用它的路由被自动置空', async () => {
   const routes = await env.request.get('/api/settings/routes');
   const outline = (routes.body as { task: string; providerId: number | null }[]).find((r) => r.task === 'outline');
   expect(outline?.providerId).toBeNull();
+});
+
+// ---------- 模型列表拉取（#96 供应商模型下拉） ----------
+
+it('provider-models 缺 baseUrl 或 URL 非法返回 400', async () => {
+  const { request } = createTestApp();
+  const missing = await request.post('/api/settings/provider-models', {});
+  expect(missing.status).toBe(400);
+
+  const badUrl = await request.post('/api/settings/provider-models', { baseUrl: 'ftp://x.example.com' });
+  expect(badUrl.status).toBe(400);
+  expect(badUrl.body.error).toContain('Base URL');
+});
+
+it('provider-models 上游不可达返回 502 且带可读原因', async () => {
+  const { request } = createTestApp();
+  // 保留地址（RFC 5737 测试网段）+ 关闭端口，连接必然拒绝；不 mock 外部服务（测试范式）
+  const res = await request.post('/api/settings/provider-models', { baseUrl: 'http://192.0.2.1:1/v1' });
+  expect(res.status).toBe(502);
+  expect(res.body.error).toContain('无法连接模型列表服务');
+});
+
+it('pickModelIds：标准响应解析 + 去重保序；条目缺 id 返回 null', () => {
+  expect(pickModelIds({ data: [{ id: 'bge-m3' }, { id: 'qwen3' }, { id: 'bge-m3' }] })).toEqual(['bge-m3', 'qwen3']);
+  expect(pickModelIds({ data: [{ id: 'ok' }, { nope: true }] })).toBeNull();
+  expect(pickModelIds({ data: [{ id: '' }] })).toBeNull();
+  expect(pickModelIds({ data: 'nope' })).toBeNull();
+  expect(pickModelIds(null)).toBeNull();
 });

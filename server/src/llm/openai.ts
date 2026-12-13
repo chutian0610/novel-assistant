@@ -99,6 +99,51 @@ export async function embedCompletion(route: ResolvedRoute, req: EmbedRequest): 
   return { vectors, model: pickModel(payload) ?? route.model };
 }
 
+/**
+ * 对 OpenAI 兼容服务发起一次 /models 列表调用（#96 设置页模型下拉）。
+ * 服务于设置表单而非生成链路，超时用交互友好的短档；服务不支持该端点时由调用方降级为手动输入。
+ */
+const MODEL_LIST_TIMEOUT_MS = Number(process.env.MODEL_LIST_TIMEOUT_MS) || 10_000;
+
+export async function listModels(baseUrl: string, apiKey: string): Promise<string[]> {
+  const url = `${baseUrl.replace(/\/+$/, '')}/models`;
+  const headers: Record<string, string> = {};
+  if (apiKey !== '') {
+    headers.authorization = `Bearer ${apiKey}`;
+  }
+  let res: Response;
+  try {
+    res = await fetch(url, { method: 'GET', headers, signal: AbortSignal.timeout(MODEL_LIST_TIMEOUT_MS) });
+  } catch (cause) {
+    throw new LLMError(`无法连接模型列表服务（${url}）：${describeCause(cause)}`, { cause });
+  }
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => '')).slice(0, ERROR_BODY_LIMIT);
+    throw new LLMError(`模型列表服务返回 HTTP ${res.status}${detail ? `：${detail}` : ''}`);
+  }
+  const payload: unknown = await res.json().catch(() => {
+    throw new LLMError('模型列表服务返回了无法解析的 JSON 响应');
+  });
+  const ids = pickModelIds(payload);
+  if (!ids) {
+    throw new LLMError('模型列表响应缺少 data[].id 数组');
+  }
+  return ids;
+}
+
+/** data[].id → string[]（保持响应顺序，去重）；任一条目缺 id 或非字符串返回 null（调用方统一报错） */
+export function pickModelIds(payload: unknown): string[] | null {
+  const data = (payload as { data?: unknown } | null)?.data;
+  if (!Array.isArray(data)) return null;
+  const ids: string[] = [];
+  for (const item of data) {
+    const id = (item as { id?: unknown } | null)?.id;
+    if (typeof id !== 'string' || id.length === 0) return null;
+    ids.push(id);
+  }
+  return [...new Set(ids)];
+}
+
 /** data[].embedding → number[][]；任一条目缺数或非数组返回 null（调用方统一报错） */
 function pickEmbeddings(payload: unknown): number[][] | null {
   const data = (payload as { data?: unknown } | null)?.data;

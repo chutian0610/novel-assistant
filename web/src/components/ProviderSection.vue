@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue';
+import { reactive, ref, watch } from 'vue';
 import { api, errorMessage } from '../api';
 import { PROVIDER_KIND_LABELS, type Provider, type ProviderKind } from '../types';
 import ConfirmDialog from './ConfirmDialog.vue';
@@ -26,10 +26,46 @@ const form = reactive({
   enabled: true,
 });
 
+// #96 模型列表拉取：拉取成功后模型字段切下拉，manualModel 切回手填兜底（服务不支持 /models 时）
+const fetchingModels = ref(false);
+const fetchedModels = ref<string[] | null>(null);
+const fetchModelError = ref<string | null>(null);
+const manualModel = ref(false);
+
+// baseUrl/apiKey 变更后已拉取的列表视为过期，清空防错配
+watch(
+  () => [form.baseUrl, form.apiKey],
+  () => {
+    fetchedModels.value = null;
+    fetchModelError.value = null;
+    manualModel.value = false;
+  }
+);
+
+async function fetchModels() {
+  fetchingModels.value = true;
+  fetchModelError.value = null;
+  try {
+    const res = await api.post<{ models: string[] }>('/api/settings/provider-models', {
+      baseUrl: form.baseUrl,
+      apiKey: form.apiKey,
+    });
+    fetchedModels.value = res.models;
+  } catch (cause) {
+    fetchedModels.value = null;
+    fetchModelError.value = errorMessage(cause);
+  } finally {
+    fetchingModels.value = false;
+  }
+}
+
 function openCreate() {
   editingId.value = null;
   Object.assign(form, { name: '', baseUrl: '', apiKey: '', model: '', kind: 'chat', enabled: true });
   formError.value = null;
+  fetchedModels.value = null;
+  fetchModelError.value = null;
+  manualModel.value = false;
   formVisible.value = true;
 }
 
@@ -44,6 +80,9 @@ function openEdit(provider: Provider) {
     enabled: provider.enabled,
   });
   formError.value = null;
+  fetchedModels.value = null;
+  fetchModelError.value = null;
+  manualModel.value = false;
   formVisible.value = true;
 }
 
@@ -110,7 +149,23 @@ async function remove(provider: Provider) {
             <button class="btn btn-ghost" type="button" @click="showKey = !showKey">{{ showKey ? '隐藏' : '显示' }}</button>
           </div>
         </label>
-        <label>默认模型<input v-model="form.model" class="input" type="text" placeholder="如：deepseek-chat / bge-m3（ollama 嵌入）" /></label>
+        <label>默认模型
+          <div class="key-row">
+            <select v-if="fetchedModels && !manualModel" v-model="form.model" class="select" aria-label="从服务拉取的模型列表">
+              <option value="" disabled>请选择模型</option>
+              <option v-if="form.model && !fetchedModels.includes(form.model)" :value="form.model">{{ form.model }}（当前值，不在列表中）</option>
+              <option v-for="m in fetchedModels" :key="m" :value="m">{{ m }}</option>
+            </select>
+            <input v-else v-model="form.model" class="input" type="text" placeholder="如：deepseek-chat / bge-m3（ollama 嵌入）" />
+            <button class="btn btn-ghost" type="button" :disabled="fetchingModels || form.baseUrl === ''" @click="fetchModels">
+              {{ fetchingModels ? '拉取中……' : fetchedModels && !manualModel ? '重新拉取' : '拉取模型列表' }}
+            </button>
+            <button v-if="fetchedModels" class="btn btn-ghost" type="button" @click="manualModel = !manualModel">
+              {{ manualModel ? '选择列表' : '手动输入' }}
+            </button>
+          </div>
+          <span v-if="fetchModelError" class="error-text small">拉取失败：{{ fetchModelError }}，可改手动输入</span>
+        </label>
         <label class="checkbox-label"><input v-model="form.enabled" type="checkbox" /> 启用该供应商</label>
       </div>
       <p class="muted small">类型决定可指派的任务：对话（chat）→ 大纲/正文/抽取/核查/爽点评测；向量化（embedding）→ 向量化检索。</p>
