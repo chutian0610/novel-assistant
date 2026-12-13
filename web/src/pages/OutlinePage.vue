@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { api, errorMessage } from '../api';
 import BookNav from '../components/BookNav.vue';
-import type { Book, ChapterOutline, OutlineStatus, OutlineTree, Volume } from '../types';
+import type { Book, BookMaterialListResponse, ChapterOutline, OutlineStatus, OutlineTree, Volume } from '../types';
 import { OUTLINE_STATUS_LABELS } from '../types';
 import OutlineEditor from '../components/OutlineEditor.vue';
 import ExpansionPicker from '../components/ExpansionPicker.vue';
@@ -77,8 +77,8 @@ async function load() {
     tree.value = await api.get<OutlineTree>(`/api/books/${id}/outlines`);
     // 骨骼参照开关探测（#139）：本书引用含 skeleton 素材才展示；失败静默（开关隐藏仅少一个入口）
     try {
-      const materials = await api.get<{ items: { type: string }[] }>(`/api/books/${id}/materials`);
-      hasSkeletonMaterial.value = materials.items.some((item) => item.type === 'skeleton');
+      const materials = await api.get<BookMaterialListResponse>(`/api/books/${id}/materials`);
+      hasSkeletonMaterial.value = materials.items.some((item) => item.material.type === 'skeleton');
     } catch {
       hasSkeletonMaterial.value = false;
     }

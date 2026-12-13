@@ -13,6 +13,7 @@ const props = defineProps<{ bookId: number; useRefSkeleton: boolean }>();
 const emit = defineEmits<{ adopted: []; close: [] }>();
 
 const options = ref<VolumeProposal[]>([]);
+const hint = ref('');
 const selected = ref<number | null>(null);
 const loading = ref(true);
 const loadError = ref<string | null>(null);
@@ -22,6 +23,7 @@ onMounted(async () => {
   try {
     const res = await api.post<VolumeProposalResult>(`/api/books/${props.bookId}/outlines/volume-proposals`, {
       useRefSkeleton: props.useRefSkeleton,
+      ...(hint.value.trim() !== '' ? { hint: hint.value.trim() } : {}),
     });
     options.value = res.options;
   } catch (cause) {
@@ -53,6 +55,9 @@ async function adopt() {
         <button class="btn btn-ghost" type="button" @click="emit('close')">关闭</button>
       </div>
       <p class="muted small">基于书契约{{ props.useRefSkeleton ? '与参照的书骨骼' : '' }}提出 3 个新卷方案；选定后建卷，可再编辑。</p>
+      <label class="editor-label">对卷方向的附加要求（可选）
+        <textarea v-model="hint" class="input" rows="2" placeholder="如：这一卷要引入新的反派势力，卷末留大钩子"></textarea>
+      </label>
 
       <p v-if="loading" class="muted">生成中……</p>
       <p v-else-if="loadError" class="error-text">{{ loadError }}</p>

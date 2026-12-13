@@ -66,21 +66,26 @@ export async function expandChapterOutline(llm: LLMProvider, ctx: ExpandContext)
   return { options: parseOptions(result.content), model: result.model };
 }
 
-/** 解析 LLM 响应：容忍代码围栏与前后杂讯；非法条目逐条丢弃，有效方案不足 3 个视为整体失败 */
-export function parseOptions(content: string): ExpansionOption[] {
+/** 方案解析共享核：宽松 JSON → 逐条清洗 → 有效数下限校验（章纲展开与卷方案共用，防口径漂移） */
+function parseProposalOptions<T>(content: string, sanitize: (raw: unknown) => T | null, failLabel: string): T[] {
   const parsed = parseLooseJson(content);
   const rawOptions = parsed && Array.isArray(parsed.options) ? (parsed.options as unknown[]) : null;
-  if (!rawOptions) throw new OutlineParseError(`LLM 响应不是合法的展开方案 JSON：${content.slice(0, 80)}`);
+  if (!rawOptions) throw new OutlineParseError(`LLM 响应不是合法的${failLabel} JSON：${content.slice(0, 80)}`);
 
-  const options: { title: string; summary: string }[] = [];
+  const options: T[] = [];
   for (const raw of rawOptions.slice(0, MAX_OPTIONS)) {
-    const option = sanitizeOption(raw);
+    const option = sanitize(raw);
     if (option) options.push(option);
   }
   if (options.length < MIN_OPTIONS) {
-    throw new OutlineParseError(`LLM 只给出 ${options.length} 个有效展开方案，不足 ${MIN_OPTIONS} 个下限`);
+    throw new OutlineParseError(`LLM 只给出 ${options.length} 个有效${failLabel}，不足 ${MIN_OPTIONS} 个下限`);
   }
-  return options.map((option, i) => ({ ...option, index: i + 1 }));
+  return options;
+}
+
+/** 解析 LLM 响应：容忍代码围栏与前后杂讯；非法条目逐条丢弃，有效方案不足 3 个视为整体失败 */
+export function parseOptions(content: string): ExpansionOption[] {
+  return parseProposalOptions(content, sanitizeOption, '展开方案').map((option, i) => ({ ...option, index: i + 1 }));
 }
 
 function sanitizeOption(raw: unknown): { title: string; summary: string } | null {
@@ -111,9 +116,7 @@ export interface VolumeProposalContext {
   book: BookRecord;
   /** 已有卷（防重复立项，模型据此提出「下一卷」而非重建） */
   existingVolumes: { title: string; summary: string; chapterCount: number }[];
-  /** 参照书骨骼：true 时 skeletonText 必带（调用方从本书引用的 skeleton 素材取） */
-  useRefSkeleton: boolean;
-  /** 已确认书骨骼的紧凑文本（调用方截断），useRefSkeleton=true 时注入 prompt */
+  /** 参照书骨骼的紧凑文本（调用方从本书引用的 skeleton 素材取并截断）；缺省 = 不参照 */
   skeletonText?: string;
   hint?: string;
 }
@@ -132,7 +135,7 @@ export async function proposeVolumes(llm: LLMProvider, ctx: VolumeProposalContex
       ? `【已有卷】${ctx.existingVolumes.map((v, i) => `第${i + 1}卷《${v.title}》约${v.chapterCount}章：${v.summary || '（无）'}`).join('；')}`
       : '【已有卷】无，这是本书的第一卷',
   ];
-  if (ctx.useRefSkeleton && ctx.skeletonText) lines.push(`【参照书骨骼】${ctx.skeletonText}`);
+  if (ctx.skeletonText) lines.push(`【参照书骨骼】${ctx.skeletonText}`);
   if (ctx.hint) lines.push(`【作者要求】${ctx.hint}`);
 
   const result = await llm.complete('outline', {
@@ -148,19 +151,7 @@ export async function proposeVolumes(llm: LLMProvider, ctx: VolumeProposalContex
 
 /** 解析卷方案响应：同 expandChapterOutline 的 3 个下限契约；chapterCount 非正整数视为无效方案 */
 export function parseVolumeProposals(content: string): VolumeProposal[] {
-  const parsed = parseLooseJson(content);
-  const rawOptions = parsed && Array.isArray(parsed.options) ? (parsed.options as unknown[]) : null;
-  if (!rawOptions) throw new OutlineParseError(`LLM 响应不是合法的卷方案 JSON：${content.slice(0, 80)}`);
-
-  const options: VolumeProposal[] = [];
-  for (const raw of rawOptions.slice(0, MAX_OPTIONS)) {
-    const option = sanitizeVolumeProposal(raw);
-    if (option) options.push(option);
-  }
-  if (options.length < MIN_OPTIONS) {
-    throw new OutlineParseError(`LLM 只给出 ${options.length} 个有效卷方案，不足 ${MIN_OPTIONS} 个下限`);
-  }
-  return options.map((option, i) => ({ ...option, index: i + 1 }));
+  return parseProposalOptions(content, sanitizeVolumeProposal, '卷方案').map((option, i) => ({ ...option, index: i + 1 }));
 }
 
 function sanitizeVolumeProposal(raw: unknown): VolumeProposal | null {

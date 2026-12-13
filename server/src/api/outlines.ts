@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { getLatestSkeletonReference } from '../books/store';
 import { requireBook } from './books';
 import type { DB } from '../db/open';
 import { resolveRoute } from '../llm/resolver';
@@ -49,7 +50,10 @@ function mapOutlineError(cause: unknown): unknown {
   return cause;
 }
 
-/** 第五组路由：两级大纲（卷纲/章纲 CRUD + 状态机 + 章纲 AI 多方案展开），LLM 走 outline 任务路由 */
+/** 卷方案参照骨骼的文本截断上限（骨骼为紧凑结构文本，远小于该预算） */
+const SKELETON_REF_MAX_CHARS = 4_000;
+
+/** 第五组路由：两级大纲（卷纲/章纲 CRUD + 状态机 + 章纲 AI 多方案展开 + 卷纲 AI 生成），LLM 走 outline 任务路由 */
 export function outlinesRoutes(deps: { db: DB; llm: LLMProvider }) {
   const { db, llm } = deps;
   const app = new Hono();
@@ -82,17 +86,19 @@ export function outlinesRoutes(deps: { db: DB; llm: LLMProvider }) {
         summary: volume.summary,
         chapterCount: volume.chapters.length,
       }));
+      // 参照文本 = 书内生效视图（含人工覆写）的正文 + payload 结构字段，注入前截断
       let skeletonText: string | undefined;
       if (useRefSkeleton) {
-        const row = db
-          .prepare(
-            `SELECT m.content FROM book_materials bm JOIN materials m ON m.id = bm.material_id
-             WHERE bm.book_id = ? AND m.type = 'skeleton' ORDER BY bm.created_at DESC, m.id DESC LIMIT 1`
-          )
-          .get(bookId) as { content: string } | undefined;
-        if (row) skeletonText = row.content.slice(0, 4000);
+        const reference = getLatestSkeletonReference(db, bookId);
+        if (reference) {
+          const payloadText = Object.entries(reference.effective.payload)
+            .filter(([, value]) => value.trim() !== '')
+            .map(([key, value]) => `${key}=${value}`)
+            .join('；');
+          skeletonText = [reference.effective.content, payloadText].filter((part) => part !== '').join('\n').slice(0, SKELETON_REF_MAX_CHARS);
+        }
       }
-      return c.json(await proposeVolumes(llm, { book, existingVolumes, useRefSkeleton, skeletonText, hint }));
+      return c.json(await proposeVolumes(llm, { book, existingVolumes, skeletonText, hint }));
     } catch (cause) {
       throw mapOutlineError(cause);
     }
