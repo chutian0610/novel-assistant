@@ -37,8 +37,15 @@ function contractLine(book: BookRecord): string {
 }
 
 function volumeListLine(volumes: { title: string; summary: string; chapterCount: number }[]): string {
-  if (volumes.length === 0) return '【已有卷】无，这是本书第一卷';
+  if (volumes.length === 0) return '【已有卷】无，这是本书的第一卷';
   return `【已有卷】${volumes.map((v, i) => `第${i + 1}卷《${v.title}》约${v.chapterCount}章：${v.summary || '（无）'}`).join('；')}`;
+}
+
+/** 卷定位行：首卷承担开局责任，大结局卷收束主线（互斥，首卷优先；中段卷无定位行） */
+function volumePositionLine(isFirst: boolean, isFinal: boolean): string | null {
+  if (isFirst) return '【卷定位】这是全书第一卷：承担开局责任——黄金三章抓住读者、立主角目标与世界观，卷末留强钩子。';
+  if (isFinal) return '【卷定位】这是全书大结局卷：收束主线冲突、回收核心伏笔、推向最高潮，不留续读钩子。';
+  return null;
 }
 
 function skeletonLine(skeletonText: string | undefined): string | null {
@@ -150,6 +157,8 @@ export interface VolumeProposalContext {
   book: BookRecord;
   /** 已有卷（防重复立项，模型据此提出「下一卷」而非重建） */
   existingVolumes: { title: string; summary: string; chapterCount: number }[];
+  /** 大结局卷：收束主线、回收伏笔、不留续读钩子（issue #147）；与首卷定位互斥（首卷优先） */
+  isFinal?: boolean;
   /** 参照书骨骼的紧凑文本（调用方从本书引用的 skeleton 素材取并截断）；缺省 = 不参照 */
   skeletonText?: string;
   hint?: string;
@@ -163,13 +172,11 @@ ${'参照骨骼时：只借鉴其节奏曲线与卷纲结构方法论，不得�
 /** 一次调用产出 3 个卷方案（outline 任务路由）；方案无状态：作者采纳后由普通建卷接口写入 */
 export async function proposeVolumes(llm: LLMProvider, ctx: VolumeProposalContext): Promise<VolumeProposalResult> {
   const { book } = ctx;
-  const lines = [
-    `【书契约】书名：${book.title || '未定'}；题材：${book.genre || '未填'}；基调：${book.tone || '未填'}；对读者的承诺：${book.promise || '未填'}`,
-    ctx.existingVolumes.length > 0
-      ? `【已有卷】${ctx.existingVolumes.map((v, i) => `第${i + 1}卷《${v.title}》约${v.chapterCount}章：${v.summary || '（无）'}`).join('；')}`
-      : '【已有卷】无，这是本书的第一卷',
-  ];
-  if (ctx.skeletonText) lines.push(`【参照书骨骼】${ctx.skeletonText}`);
+  const lines = [contractLine(book), volumeListLine(ctx.existingVolumes)];
+  const positioning = volumePositionLine(ctx.existingVolumes.length === 0, ctx.isFinal === true);
+  if (positioning) lines.push(positioning);
+  const skeleton = skeletonLine(ctx.skeletonText);
+  if (skeleton) lines.push(skeleton);
   if (ctx.hint) lines.push(`【作者要求】${ctx.hint}`);
 
   const result = await llm.complete('outline', {
