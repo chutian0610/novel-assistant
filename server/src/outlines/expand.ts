@@ -91,3 +91,84 @@ function sanitizeOption(raw: unknown): { title: string; summary: string } | null
   if (title === '' || summary === '') return null;
   return { title, summary };
 }
+
+// ---------- 卷纲 AI 生成（issue #139，Q7=A 多方案 / Q3=C 骨骼参照开关） ----------
+
+/** 卷方案：AI 对新书下一卷的一种提案；chapterCount 为建议章数，仅展示不落库（volumes 无此列） */
+export interface VolumeProposal {
+  index: number;
+  title: string;
+  summary: string;
+  chapterCount: number;
+}
+
+export interface VolumeProposalResult {
+  options: VolumeProposal[];
+  model: string;
+}
+
+export interface VolumeProposalContext {
+  book: BookRecord;
+  /** 已有卷（防重复立项，模型据此提出「下一卷」而非重建） */
+  existingVolumes: { title: string; summary: string; chapterCount: number }[];
+  /** 参照书骨骼：true 时 skeletonText 必带（调用方从本书引用的 skeleton 素材取） */
+  useRefSkeleton: boolean;
+  /** 已确认书骨骼的紧凑文本（调用方截断），useRefSkeleton=true 时注入 prompt */
+  skeletonText?: string;
+  hint?: string;
+}
+
+const VOLUME_PROPOSAL_PROMPT = `你是网文主编。给定书契约与已有卷列表，为这本书提出 3 个新卷方案：每个方案包含卷名（title）、100-200 字的叙事弧线概要（summary，写明主线冲突推进、新引入的角色/势力与卷末高潮）、建议章数（chapterCount，20-40 的整数）。方案之间在冲突来源与推进节奏上应有明显差异，且不得与已有卷重复立项。
+${'参照骨骼时：只借鉴其节奏曲线与卷纲结构方法论，不得复用其中的任何专有名词（人名/势力/地名）。'}
+只输出 JSON，不要输出任何其他文字。格式：
+{"options":[{"title":"卷名","summary":"叙事弧线概要","chapterCount":24}]}`;
+
+/** 一次调用产出 3 个卷方案（outline 任务路由）；方案无状态：作者采纳后由普通建卷接口写入 */
+export async function proposeVolumes(llm: LLMProvider, ctx: VolumeProposalContext): Promise<VolumeProposalResult> {
+  const { book } = ctx;
+  const lines = [
+    `【书契约】书名：${book.title || '未定'}；题材：${book.genre || '未填'}；基调：${book.tone || '未填'}；对读者的承诺：${book.promise || '未填'}`,
+    ctx.existingVolumes.length > 0
+      ? `【已有卷】${ctx.existingVolumes.map((v, i) => `第${i + 1}卷《${v.title}》约${v.chapterCount}章：${v.summary || '（无）'}`).join('；')}`
+      : '【已有卷】无，这是本书的第一卷',
+  ];
+  if (ctx.useRefSkeleton && ctx.skeletonText) lines.push(`【参照书骨骼】${ctx.skeletonText}`);
+  if (ctx.hint) lines.push(`【作者要求】${ctx.hint}`);
+
+  const result = await llm.complete('outline', {
+    messages: [
+      { role: 'system', content: VOLUME_PROPOSAL_PROMPT },
+      { role: 'user', content: lines.join('\n') },
+    ],
+    temperature: 0.8,
+    maxTokens: STRUCTURED_MAX_TOKENS,
+  });
+  return { options: parseVolumeProposals(result.content), model: result.model };
+}
+
+/** 解析卷方案响应：同 expandChapterOutline 的 3 个下限契约；chapterCount 非正整数视为无效方案 */
+export function parseVolumeProposals(content: string): VolumeProposal[] {
+  const parsed = parseLooseJson(content);
+  const rawOptions = parsed && Array.isArray(parsed.options) ? (parsed.options as unknown[]) : null;
+  if (!rawOptions) throw new OutlineParseError(`LLM 响应不是合法的卷方案 JSON：${content.slice(0, 80)}`);
+
+  const options: VolumeProposal[] = [];
+  for (const raw of rawOptions.slice(0, MAX_OPTIONS)) {
+    const option = sanitizeVolumeProposal(raw);
+    if (option) options.push(option);
+  }
+  if (options.length < MIN_OPTIONS) {
+    throw new OutlineParseError(`LLM 只给出 ${options.length} 个有效卷方案，不足 ${MIN_OPTIONS} 个下限`);
+  }
+  return options.map((option, i) => ({ ...option, index: i + 1 }));
+}
+
+function sanitizeVolumeProposal(raw: unknown): VolumeProposal | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const title = typeof record.title === 'string' ? record.title.trim().slice(0, MAX_TITLE_LENGTH) : '';
+  const summary = typeof record.summary === 'string' ? record.summary.trim().slice(0, MAX_SUMMARY_LENGTH) : '';
+  const chapterCount = typeof record.chapterCount === 'number' && Number.isFinite(record.chapterCount) ? Math.round(record.chapterCount) : 0;
+  if (title === '' || summary === '' || chapterCount <= 0) return null;
+  return { title, summary, chapterCount, index: 0 };
+}

@@ -5,7 +5,7 @@ import type { DB } from '../db/open';
 import { resolveRoute } from '../llm/resolver';
 import { RouteNotConfiguredError } from '../llm/routed';
 import type { LLMProvider } from '../llm/types';
-import { expandChapterOutline, OutlineParseError } from '../outlines/expand';
+import { expandChapterOutline, OutlineParseError, proposeVolumes } from '../outlines/expand';
 import {
   createChapterOutline,
   createVolume,
@@ -63,6 +63,40 @@ export function outlinesRoutes(deps: { db: DB; llm: LLMProvider }) {
   });
 
   // ---------- 卷纲 ----------
+
+  // 卷纲 AI 生成（issue #139）：3 方案对比挑选，采纳走下方建卷接口；
+  // 参照骨骼 = 本书引用的最新 skeleton 素材（无则不注入），借鉴节奏方法论但不复用专有名词
+  app.post('/books/:id/outlines/volume-proposals', async (c) => {
+    try {
+      const bookId = parseId(c.req.param('id'));
+      const book = requireBook(db, bookId, c.req.param('id'));
+      const { useRefSkeleton, hint } = parseBody(
+        z.object({ useRefSkeleton: z.boolean(), hint: z.string().trim().max(500, '作者要求过长').optional() }).strict(),
+        await readJson(c)
+      );
+      if (!resolveRoute(db, 'outline')) throw new RouteNotConfiguredError('outline');
+
+      const tree = getOutlineTree(db, bookId);
+      const existingVolumes = tree.volumes.map((volume) => ({
+        title: volume.title,
+        summary: volume.summary,
+        chapterCount: volume.chapters.length,
+      }));
+      let skeletonText: string | undefined;
+      if (useRefSkeleton) {
+        const row = db
+          .prepare(
+            `SELECT m.content FROM book_materials bm JOIN materials m ON m.id = bm.material_id
+             WHERE bm.book_id = ? AND m.type = 'skeleton' ORDER BY bm.created_at DESC, m.id DESC LIMIT 1`
+          )
+          .get(bookId) as { content: string } | undefined;
+        if (row) skeletonText = row.content.slice(0, 4000);
+      }
+      return c.json(await proposeVolumes(llm, { book, existingVolumes, useRefSkeleton, skeletonText, hint }));
+    } catch (cause) {
+      throw mapOutlineError(cause);
+    }
+  });
 
   app.post('/books/:id/outlines/volumes', async (c) => {
     const bookId = parseId(c.req.param('id'));

@@ -231,6 +231,21 @@ export interface ExpansionResult {
   model: string;
 }
 
+/** 卷方案（issue #139）——与 server/src/outlines/expand.ts VolumeProposal 为镜像副本，增删字段须两处同步 */
+export interface VolumeProposal {
+  index: number;
+  title: string;
+  summary: string;
+  /** 建议章数，仅展示（采纳时不落库，volumes 无此列） */
+  chapterCount: number;
+}
+
+/** 卷方案生成响应（#139）——与 server/src/outlines/expand.ts VolumeProposalResult 为镜像副本 */
+export interface VolumeProposalResult {
+  options: VolumeProposal[];
+  model: string;
+}
+
 // ---- 事实四表（与 server/src/facts/store.ts 为镜像副本，增删字段须两处同步） ----
 
 export type CharacterStateCategory = 'injury' | 'secret' | 'possession' | 'realm' | 'other';
