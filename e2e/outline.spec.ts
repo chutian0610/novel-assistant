@@ -142,3 +142,60 @@ test('批准全部草稿：确认后卷内草稿全部转已批准（#141）', a
     await ctx.dispose();
   }
 });
+
+test('卷方案两段式：挂载不自动请求、hint 传递与保留、重新生成、采纳建卷（#145）', async ({ page }) => {
+  const ctx = await api();
+  const book = await (await ctx.post('/api/books', { data: { title: 'e2e两段式书' } })).json();
+
+  // 拦截 volume-proposals 并 mock 成功响应（e2e 无 LLM，route 拦截即可测成功路径）
+  const requestBodies: string[] = [];
+  await page.route('**/volume-proposals', async (route) => {
+    requestBodies.push(route.request().postData() ?? '');
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        options: [
+          { index: 1, title: '方案甲', summary: '弧线甲。', chapterCount: 20 },
+          { index: 2, title: '方案乙', summary: '弧线乙。', chapterCount: 24 },
+          { index: 3, title: '方案丙', summary: '弧线丙。', chapterCount: 28 },
+        ],
+        model: 'mock',
+      }),
+    });
+  });
+
+  try {
+    await page.goto(`/#/books/${book.id}/outline`);
+    await page.getByRole('button', { name: 'AI 生成卷纲' }).click();
+    const dialog = page.locator('.modal-panel');
+
+    // 挂载不自动请求：输入段可见且请求数为 0
+    await expect(dialog.getByRole('button', { name: '生成方案' })).toBeVisible();
+    expect(requestBodies.length).toBe(0);
+
+    // 填 hint → 生成 → 请求体含 hint；方案渲染
+    await dialog.getByLabel(/对卷方向的附加要求/).fill('引入反派势力');
+    await dialog.getByRole('button', { name: '生成方案' }).click();
+    await expect(dialog.getByText('方案甲（建议约 20 章）')).toBeVisible();
+    expect(requestBodies.length).toBe(1);
+    expect(requestBodies[0]).toContain('引入反派势力');
+
+    // 重新生成 → 回输入段且 hint 保留；再生成请求体仍含 hint
+    await dialog.getByRole('button', { name: '重新生成' }).click();
+    await expect(dialog.getByLabel(/对卷方向的附加要求/)).toHaveValue('引入反派势力');
+    await dialog.getByRole('button', { name: '生成方案' }).click();
+    await expect(dialog.getByText('方案甲（建议约 20 章）')).toBeVisible();
+    expect(requestBodies.length).toBe(2);
+    expect(requestBodies[1]).toContain('引入反派势力');
+
+    // 采纳 → 走真实建卷接口，卷出现在树里
+    await dialog.getByRole('radio').first().check();
+    await dialog.getByRole('button', { name: /采纳建卷/ }).click();
+    await expect(page.getByRole('heading', { name: /卷纲（1）/ })).toBeVisible();
+    await expect(page.getByText('方案甲')).toBeVisible();
+  } finally {
+    await ctx.delete(`/api/books/${book.id}`);
+    await ctx.dispose();
+  }
+});

@@ -47,9 +47,12 @@ async function adopt() {
   const proposal = options.value.find((option) => option.index === selected.value);
   if (!proposal) return;
   adopting.value = true;
+  loadError.value = null;
   try {
     await api.post(`/api/books/${props.bookId}/outlines/volumes`, { title: proposal.title, summary: proposal.summary });
     emit('adopted');
+  } catch (cause) {
+    loadError.value = errorMessage(cause);
   } finally {
     adopting.value = false;
   }
@@ -67,7 +70,7 @@ async function adopt() {
       <template v-if="phase !== 'result'">
         <p class="muted small">将{{ props.useRefSkeleton ? '参照本书引用的书骨骼' : '不参照书骨骼' }}，基于书契约提出 3 个新卷方案。</p>
         <label class="editor-label">对卷方向的附加要求（可选）
-          <textarea v-model="hint" class="input" rows="2" placeholder="如：这一卷要引入新的反派势力，卷末留大钩子"></textarea>
+          <textarea v-model="hint" class="input" rows="2" :disabled="phase === 'loading'" placeholder="如：这一卷要引入新的反派势力，卷末留大钩子"></textarea>
         </label>
         <p v-if="loadError" class="error-text">{{ loadError }}</p>
         <div class="form-actions">
@@ -94,7 +97,6 @@ async function adopt() {
             {{ adopting ? '建卷中……' : '采纳建卷' }}
           </button>
           <button class="btn" type="button" @click="regenerate">重新生成</button>
-          <button class="btn btn-ghost" type="button" @click="emit('close')">关闭</button>
         </div>
       </template>
     </div>
